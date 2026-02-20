@@ -1,3 +1,7 @@
+import 'package:client/home/customer.dart';
+import 'package:client/home/purchasing.dart';
+import 'package:client/home/selling.dart';
+import 'package:client/home/vendor.dart';
 import 'package:client/screens/password.dart';
 import 'package:client/screens/home.dart';
 import 'package:client/screens/setting.dart';
@@ -13,11 +17,15 @@ class Main extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      initialRoute: '/password',
+      initialRoute: '/',
       routes: {
-        '/password': (context) => PasswordPage(),
-        '/home': (context) => MainPage(),
+        '/': (context) => PasswordPage(),
+        '/home': (context) => HomePage(),
         '/setting': (context) => Setting(),
+        '/vendor': (context) => Vendor(),
+        '/customer': (context) => Customer(),
+        '/purchasing': (context) => Purchasing(),
+        '/selling': (context) => Selling(),
       },
     );
   }

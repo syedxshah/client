@@ -1,5 +1,9 @@
 class Routes {
-  static const String password = '/password';
-  static const String home = '/main';
-  static const String main = '/home';
+  static const String password = '/';
+  static const String home = '/home';
+  static const String setting = '/setting';
+  static const String vendor = '/vendor';
+  static const String customer = '/customer';
+  static const String purchasing = '/purchasing';
+  static const String selling = '/selling';
 }
