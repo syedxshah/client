@@ -1,4 +1,6 @@
+import 'package:client/home/cloth.dart';
 import 'package:client/home/customer.dart';
+import 'package:client/home/khata.dart';
 import 'package:client/home/purchasing.dart';
 import 'package:client/home/selling.dart';
 import 'package:client/home/vendor.dart';
@@ -26,6 +28,8 @@ class Main extends StatelessWidget {
         '/customer': (context) => Customer(),
         '/purchasing': (context) => Purchasing(),
         '/selling': (context) => Selling(),
+        '/khata': (context) => Khata(),
+        '/cloth': (context) => Cloth(),
       },
     );
   }

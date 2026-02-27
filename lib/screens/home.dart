@@ -1,5 +1,4 @@
 import 'package:client/backend/name.dart';
-import 'package:client/home/vendor.dart';
 import 'package:client/screens/setting.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
@@ -13,12 +12,11 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   NAME n = NAME();
-  String name = '  N/A  ';
+  String name = '...';
 
   @override
   void initState() {
     super.initState();
-    name = n.read().toString();
     _loadName();
   }
 
@@ -32,7 +30,6 @@ class _HomePageState extends State<HomePage> {
   DateTime startDate = DateTime.now().subtract(const Duration(days: 30));
   DateTime endDate = DateTime.now();
 
-  // Function to pick date
   Future<void> _selectDate(BuildContext context, bool isStartDate) async {
     final DateTime? picked = await showDatePicker(
       context: context,
@@ -54,8 +51,17 @@ class _HomePageState extends State<HomePage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text('Welcome, $name'), centerTitle: true),
-      // --- SMALL FLOATING BUTTONS ---
+      backgroundColor: Colors.white,
+      appBar: AppBar(
+        title: Text(
+          'Welcome, $name',
+          style: const TextStyle(fontWeight: FontWeight.bold),
+        ),
+        centerTitle: true,
+        elevation: 0,
+        backgroundColor: Colors.blueGrey[50],
+        foregroundColor: Colors.black,
+      ),
       floatingActionButton: Column(
         mainAxisAlignment: MainAxisAlignment.end,
         children: [
@@ -65,7 +71,7 @@ class _HomePageState extends State<HomePage> {
             backgroundColor: Colors.blueGrey,
             onPressed: () => Navigator.push(
               context,
-              MaterialPageRoute(builder: (context) => Setting()),
+              MaterialPageRoute(builder: (context) => const Setting()),
             ),
             child: const Icon(Icons.settings, size: 20),
           ),
@@ -80,16 +86,19 @@ class _HomePageState extends State<HomePage> {
         ],
       ),
       body: Padding(
-        padding: const EdgeInsets.all(16.0),
+        padding: const EdgeInsets.all(24.0),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // --- DATE SELECTION SECTION (TOP & OUTSIDE) ---
             const Text(
-              "Filter by Date Range",
-              style: TextStyle(fontWeight: FontWeight.bold),
+              "FILTER BY DATE RANGE",
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.bold,
+                color: Colors.blueGrey,
+              ),
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             Row(
               children: [
                 _buildDateField(
@@ -97,7 +106,7 @@ class _HomePageState extends State<HomePage> {
                   startDate,
                   () => _selectDate(context, true),
                 ),
-                const SizedBox(width: 20),
+                const SizedBox(width: 16),
                 _buildDateField(
                   "End Date",
                   endDate,
@@ -105,19 +114,40 @@ class _HomePageState extends State<HomePage> {
                 ),
               ],
             ),
-            const SizedBox(height: 25),
+            const SizedBox(height: 30),
 
             // --- STATISTICS ROW ---
             Row(
               children: [
-                _buildStatCard('Total Sale', '0.00', Colors.green),
-                _buildStatCard('Purchase', '0.00', Colors.blue),
-                _buildStatCard('Total Expense', '0.00', Colors.orange),
-                _buildStatCard('Total Profit', '0.00', Colors.teal),
+                _buildStatCard(
+                  'Total Sale',
+                  '0.00',
+                  Colors.green,
+                  Icons.trending_up,
+                ),
+                _buildStatCard(
+                  'Purchase',
+                  '0.00',
+                  Colors.blue,
+                  Icons.shopping_cart,
+                ),
+                _buildStatCard(
+                  'Total Expense',
+                  '0.00',
+                  Colors.orange,
+                  Icons.money_off,
+                ),
+                _buildStatCard(
+                  'Total Profit',
+                  '0.00',
+                  Colors.teal,
+                  Icons.account_balance,
+                ),
               ],
             ),
             const SizedBox(height: 30),
             const Divider(),
+            const SizedBox(height: 20),
 
             // --- NAVIGATION GRID ---
             Expanded(
@@ -125,31 +155,43 @@ class _HomePageState extends State<HomePage> {
                 crossAxisCount: 2,
                 crossAxisSpacing: 15,
                 mainAxisSpacing: 15,
-                childAspectRatio: 4,
+                childAspectRatio: 4.5,
                 children: [
                   _buildNavButton(
                     context,
-                    Icons.person,
+                    Icons.storefront,
                     'Vendor',
                     Colors.indigo,
                   ),
                   _buildNavButton(
                     context,
-                    Icons.group,
+                    Icons.people_alt,
                     'Customer',
                     Colors.purple,
                   ),
                   _buildNavButton(
                     context,
-                    Icons.shopping_cart,
+                    Icons.add_business,
                     'Purchasing',
                     Colors.blueGrey,
                   ),
                   _buildNavButton(
                     context,
-                    Icons.sell,
+                    Icons.receipt_long,
                     'Selling',
                     Colors.deepOrange,
+                  ),
+                  _buildNavButton(
+                    context,
+                    Icons.checkroom,
+                    'Cloth',
+                    Colors.brown,
+                  ),
+                  _buildNavButton(
+                    context,
+                    Icons.menu_book,
+                    'Khata',
+                    Colors.blue,
                   ),
                 ],
               ),
@@ -160,7 +202,6 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  // Widget for Date Picking Fields
   Widget _buildDateField(String label, DateTime date, VoidCallback onTap) {
     return Expanded(
       child: InkWell(
@@ -168,8 +209,10 @@ class _HomePageState extends State<HomePage> {
         child: InputDecorator(
           decoration: InputDecoration(
             labelText: label,
+            filled: true,
+            fillColor: Colors.grey[50],
             border: const OutlineInputBorder(),
-            prefixIcon: const Icon(Icons.calendar_month),
+            prefixIcon: const Icon(Icons.calendar_month, size: 20),
           ),
           child: Text(DateFormat('dd-MM-yyyy').format(date)),
         ),
@@ -177,19 +220,26 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  // Remaining UI Helper Methods
-  Widget _buildStatCard(String label, String value, Color color) {
+  Widget _buildStatCard(
+    String label,
+    String value,
+    Color color,
+    IconData icon,
+  ) {
     return Expanded(
       child: Card(
-        elevation: 4,
+        elevation: 2,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
         child: Container(
-          padding: const EdgeInsets.all(15),
+          padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
-            border: Border(left: BorderSide(color: color, width: 5)),
+            border: Border(left: BorderSide(color: color, width: 4)),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              Icon(icon, color: color, size: 18),
+              const SizedBox(height: 8),
               Text(
                 label,
                 style: const TextStyle(fontSize: 12, color: Colors.grey),
@@ -219,8 +269,13 @@ class _HomePageState extends State<HomePage> {
       style: ElevatedButton.styleFrom(
         foregroundColor: color,
         backgroundColor: Colors.white,
-        side: BorderSide(color: color),
+        elevation: 0,
+        alignment: Alignment.centerLeft,
+        padding: const EdgeInsets.symmetric(horizontal: 20),
+        side: BorderSide(color: color.withOpacity(0.3)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
       ),
+      // --- USING YOUR EXACT TERNARY LOGIC ---
       onPressed: () {
         label == 'Vendor'
             ? Navigator.pushNamed(context, '/vendor')
@@ -228,10 +283,17 @@ class _HomePageState extends State<HomePage> {
             ? Navigator.pushNamed(context, '/customer')
             : label == 'Purchasing'
             ? Navigator.pushNamed(context, '/purchasing')
-            : Navigator.pushNamed(context, '/selling');
+            : label == 'Selling'
+            ? Navigator.pushNamed(context, '/selling')
+            : label == 'Cloth'
+            ? Navigator.pushNamed(context, '/cloth')
+            : Navigator.pushNamed(context, '/khata');
       },
-      icon: Icon(icon),
-      label: Text(label),
+      icon: Icon(icon, size: 22),
+      label: Text(
+        label,
+        style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+      ),
     );
   }
 
@@ -248,11 +310,7 @@ class _HomePageState extends State<HomePage> {
           ),
           TextButton(
             onPressed: () {
-              // Implement your logout logic here
               Navigator.pop(context);
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('Logged out successfully!')),
-              );
               Navigator.pushReplacementNamed(context, '/');
             },
             child: const Text('Yes'),

@@ -6,4 +6,6 @@ class Routes {
   static const String customer = '/customer';
   static const String purchasing = '/purchasing';
   static const String selling = '/selling';
+  static const String khata = '/khata';
+  static const String cloth = '/cloth';
 }
