@@ -67,4 +67,20 @@ class Vender {
     });
     return res > 0;
   }
+
+  Future<List<Map<String, dynamic>>> Showvender() async {
+    Database db = await getvenderDB();
+    List<Map<String, dynamic>> res = await db.query(T_vender);
+    return res;
+  }
+
+  Future<bool> deletevender(String uid) async {
+    Database db = await getvenderDB();
+    int res = await db.delete(
+      T_vender,
+      where: "$C_venderuid = ?",
+      whereArgs: [uid],
+    );
+    return res > 0;
+  }
 }

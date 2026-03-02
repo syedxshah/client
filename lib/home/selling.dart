@@ -22,7 +22,7 @@ class _SellingState extends State<Selling> {
   final TextEditingController _phoneController = TextEditingController();
 
   List<Map<String, dynamic>> billItems = [];
-  final String currency = "Rs.";
+  final String currency = "PKR";
 
   double get totalAmount =>
       billItems.fold(0, (sum, item) => sum + item['totalPrice']);

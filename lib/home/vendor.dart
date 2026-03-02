@@ -27,6 +27,7 @@ class _VendorState extends State<Vendor> {
   void initState() {
     super.initState();
     filteredVendors = vendors;
+    showvlist();
   }
 
   // --- SEARCH LOGIC ---
@@ -35,6 +36,24 @@ class _VendorState extends State<Vendor> {
       filteredVendors = vendors
           .where((v) => v['name']!.toLowerCase().contains(query.toLowerCase()))
           .toList();
+    });
+  }
+
+  void showvlist() async {
+    List<Map<String, dynamic>> res = await venderDB.Showvender();
+    setState(() {
+      vendors = res
+          .map(
+            (v) => {
+              'name': v['name'] as String,
+              'phone': v['phone'] as String,
+              'address': v['address'] as String,
+              'email': v['email'] as String,
+              'uid': v['uid'] as String,
+            },
+          )
+          .toList();
+      _filterVendors(_searchController.text);
     });
   }
 
@@ -99,6 +118,7 @@ class _VendorState extends State<Vendor> {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Vendor added successfully')),
         );
+        showvlist();
         setState(() {
           vendors.add({
             'name': nameCtrl.text,
@@ -241,11 +261,34 @@ class _VendorState extends State<Vendor> {
                               Icons.delete_outline,
                               color: Colors.redAccent,
                             ),
-                            onPressed: () {
-                              setState(() {
-                                vendors.removeWhere((v) => v == vendor);
-                                _filterVendors(_searchController.text);
-                              });
+                            onPressed: () async {
+                              var a = await venderDB.deletevender(
+                                vendor['uid']!,
+                              );
+                              if (a != null && a == false) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text('Failed to delete vendor'),
+                                  ),
+                                );
+                              }
+                              if (a == true) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text(
+                                      'Vendor deleted successfully',
+                                    ),
+                                  ),
+                                );
+                                showvlist();
+
+                                setState(() {
+                                  vendors.removeWhere(
+                                    (v) => v['uid'] == vendor['uid'],
+                                  );
+                                  _filterVendors(_searchController.text);
+                                });
+                              }
                             },
                           ),
                         ),
