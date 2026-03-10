@@ -13,11 +13,70 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   NAME n = NAME();
   String name = '...';
+  final TextEditingController _searchController = TextEditingController();
+  String _searchQuery = '';
+
+  // Define all navigation items
+  final List<Map<String, dynamic>> _allNavItems = [
+    {
+      'icon': Icons.storefront,
+      'label': 'Vendor',
+      'color': Colors.indigo,
+      'route': '/vendor',
+    },
+    {
+      'icon': Icons.people_alt,
+      'label': 'Customer',
+      'color': Colors.purple,
+      'route': '/customer',
+    },
+    {
+      'icon': Icons.add_business,
+      'label': 'Purchasing',
+      'color': Colors.blueGrey,
+      'route': '/purchasing',
+    },
+    {
+      'icon': Icons.receipt_long,
+      'label': 'Selling',
+      'color': Colors.deepOrange,
+      'route': '/selling',
+    },
+    {
+      'icon': Icons.checkroom,
+      'label': 'Cloth',
+      'color': Colors.brown,
+      'route': '/cloth',
+    },
+    {
+      'icon': Icons.menu_book,
+      'label': 'Khata',
+      'color': Colors.blue,
+      'route': '/khata',
+    },
+  ];
+
+  List<Map<String, dynamic>> get _filteredNavItems {
+    if (_searchQuery.isEmpty) return _allNavItems;
+    return _allNavItems
+        .where(
+          (item) => item['label'].toString().toLowerCase().contains(
+            _searchQuery.toLowerCase(),
+          ),
+        )
+        .toList();
+  }
 
   @override
   void initState() {
     super.initState();
     _loadName();
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
   }
 
   Future<void> _loadName() async {
@@ -149,52 +208,62 @@ class _HomePageState extends State<HomePage> {
             const Divider(),
             const SizedBox(height: 20),
 
+            // --- SEARCH SECTION ---
+            TextField(
+              controller: _searchController,
+              onChanged: (query) {
+                setState(() {
+                  _searchQuery = query;
+                });
+              },
+              decoration: InputDecoration(
+                hintText: 'Search menu...',
+                prefixIcon: const Icon(Icons.search, color: Colors.blueGrey),
+                filled: true,
+                fillColor: Colors.grey[100],
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: BorderSide.none,
+                ),
+                suffixIcon: _searchQuery.isNotEmpty
+                    ? IconButton(
+                        icon: const Icon(Icons.clear),
+                        onPressed: () {
+                          _searchController.clear();
+                          setState(() {
+                            _searchQuery = '';
+                          });
+                        },
+                      )
+                    : null,
+              ),
+            ),
+            const SizedBox(height: 16),
+
             // --- NAVIGATION GRID ---
             Expanded(
-              child: GridView.count(
-                crossAxisCount: 2,
-                crossAxisSpacing: 15,
-                mainAxisSpacing: 15,
-                childAspectRatio: 4.5,
-                children: [
-                  _buildNavButton(
-                    context,
-                    Icons.storefront,
-                    'Vendor',
-                    Colors.indigo,
-                  ),
-                  _buildNavButton(
-                    context,
-                    Icons.people_alt,
-                    'Customer',
-                    Colors.purple,
-                  ),
-                  _buildNavButton(
-                    context,
-                    Icons.add_business,
-                    'Purchasing',
-                    Colors.blueGrey,
-                  ),
-                  _buildNavButton(
-                    context,
-                    Icons.receipt_long,
-                    'Selling',
-                    Colors.deepOrange,
-                  ),
-                  _buildNavButton(
-                    context,
-                    Icons.checkroom,
-                    'Cloth',
-                    Colors.brown,
-                  ),
-                  _buildNavButton(
-                    context,
-                    Icons.menu_book,
-                    'Khata',
-                    Colors.blue,
-                  ),
-                ],
-              ),
+              child: _filteredNavItems.isEmpty
+                  ? const Center(
+                      child: Text(
+                        'No matching menu items',
+                        style: TextStyle(color: Colors.grey),
+                      ),
+                    )
+                  : GridView.count(
+                      crossAxisCount: 2,
+                      crossAxisSpacing: 15,
+                      mainAxisSpacing: 15,
+                      childAspectRatio: 4.5,
+                      children: _filteredNavItems.map((item) {
+                        return _buildNavButton(
+                          context,
+                          item['icon'] as IconData,
+                          item['label'] as String,
+                          item['color'] as Color,
+                          item['route'] as String,
+                        );
+                      }).toList(),
+                    ),
             ),
           ],
         ),
@@ -264,6 +333,7 @@ class _HomePageState extends State<HomePage> {
     IconData icon,
     String label,
     Color color,
+    String route,
   ) {
     return ElevatedButton.icon(
       style: ElevatedButton.styleFrom(
@@ -275,19 +345,8 @@ class _HomePageState extends State<HomePage> {
         side: BorderSide(color: color.withOpacity(0.3)),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
       ),
-      // --- USING YOUR EXACT TERNARY LOGIC ---
       onPressed: () {
-        label == 'Vendor'
-            ? Navigator.pushNamed(context, '/vendor')
-            : label == 'Customer'
-            ? Navigator.pushNamed(context, '/customer')
-            : label == 'Purchasing'
-            ? Navigator.pushNamed(context, '/purchasing')
-            : label == 'Selling'
-            ? Navigator.pushNamed(context, '/selling')
-            : label == 'Cloth'
-            ? Navigator.pushNamed(context, '/cloth')
-            : Navigator.pushNamed(context, '/khata');
+        Navigator.pushNamed(context, route);
       },
       icon: Icon(icon, size: 22),
       label: Text(

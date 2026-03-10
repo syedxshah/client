@@ -151,4 +151,20 @@ class Customer {
 
     return res > 0;
   }
+
+  // Reset all data - drop database file
+  Future<void> dropAllTables() async {
+    Directory dirPath = await getApplicationDocumentsDirectory();
+    String path = join(dirPath.path, "customer.db");
+    File dbFile = File(path);
+    if (await dbFile.exists()) {
+      if (_mycustomer != null) {
+        await _mycustomer!.close();
+        _mycustomer = null;
+      }
+      await dbFile.delete();
+    }
+    _nextUID = 1;
+    _uidInitialized = false;
+  }
 }

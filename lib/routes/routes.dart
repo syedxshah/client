@@ -8,4 +8,6 @@ class Routes {
   static const String selling = '/selling';
   static const String khata = '/khata';
   static const String cloth = '/cloth';
+  static const String pvendor = '/pvendor';
+  static const String pvendorgrey = '/pvendorgrey';
 }

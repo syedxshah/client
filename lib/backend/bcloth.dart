@@ -163,4 +163,20 @@ class Cloth {
     }
     return res > 0;
   }
+
+  // Reset all data - drop database file
+  Future<void> dropAllTables() async {
+    Directory dirPath = await getApplicationDocumentsDirectory();
+    String path = join(dirPath.path, "cloth.db");
+    File dbFile = File(path);
+    if (await dbFile.exists()) {
+      if (_mycloth != null) {
+        await _mycloth!.close();
+        _mycloth = null;
+      }
+      await dbFile.delete();
+    }
+    _nextUID = 1;
+    _uidInitialized = false;
+  }
 }

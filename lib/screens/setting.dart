@@ -1,7 +1,15 @@
+import 'dart:io';
 import 'package:client/backend/name.dart';
 import 'package:client/backend/password.dart';
+import 'package:client/backend/pvendorlist.dart';
+import 'package:client/backend/backvender.dart';
+import 'package:client/backend/bcustomer.dart';
+import 'package:client/backend/bcloth.dart';
+import 'package:client/backend/bvenderpurchase.dart';
+import 'package:client/routes/routes.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 class Setting extends StatefulWidget {
@@ -206,6 +214,115 @@ class _SettingState extends State<Setting> {
     );
   }
 
+  // 4. Reset Dialog - Delete all data and go to login
+  void _showResetDialog(BuildContext context) {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Row(
+          children: [
+            Icon(Icons.warning_amber_rounded, color: Colors.red, size: 28),
+            SizedBox(width: 10),
+            Text('Reset All Data'),
+          ],
+        ),
+        content: const Text(
+          'This will permanently delete ALL data including:\n\n'
+          '• Vendors\n'
+          '• Customers\n'
+          '• Cloth records\n'
+          '• Purchases\n'
+          '• All database files\n\n'
+          'This action cannot be undone!',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () async {
+              Navigator.pop(ctx); // Close dialog first
+
+              // Show loading dialog
+              showDialog(
+                context: context,
+                barrierDismissible: false,
+                builder: (ctx) => const AlertDialog(
+                  content: Row(
+                    children: [
+                      CircularProgressIndicator(),
+                      SizedBox(width: 20),
+                      Text('Deleting all data...'),
+                    ],
+                  ),
+                ),
+              );
+
+              try {
+                // Delete all database tables
+                await PurchasingVendorList.getInstance().dropAllTables();
+                await Vender.getInstance.dropAllTables();
+                await Customer.getInstance.dropAllTables();
+                await Cloth.getInstance.dropAllTables();
+                await VenderPurchase.getInstance.dropAllTables();
+
+                // Delete all .db and .txt files in app directory
+                final dir = await getApplicationDocumentsDirectory();
+                final files = dir.listSync();
+                for (var f in files) {
+                  try {
+                    if (f is File) {
+                      String path = f.path.toLowerCase();
+                      if (path.endsWith('.db') || path.endsWith('.txt')) {
+                        await f.delete();
+                      }
+                    }
+                  } catch (_) {}
+                }
+
+                if (context.mounted) {
+                  Navigator.pop(context); // Close loading dialog
+
+                  // Show success message
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('All data deleted successfully!'),
+                      backgroundColor: Colors.green,
+                      duration: Duration(seconds: 2),
+                    ),
+                  );
+
+                  // Navigate to login screen and clear all routes
+                  Navigator.pushNamedAndRemoveUntil(
+                    context,
+                    Routes.password,
+                    (route) => false,
+                  );
+                }
+              } catch (e) {
+                if (context.mounted) {
+                  Navigator.pop(context); // Close loading dialog
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text('Error: $e'),
+                      backgroundColor: Colors.red,
+                    ),
+                  );
+                }
+              }
+            },
+            child: const Text(
+              'Delete All',
+              style: TextStyle(color: Colors.white),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -256,7 +373,7 @@ class _SettingState extends State<Setting> {
                 Colors.red,
                 'Reset',
                 'Delete all data',
-                () {},
+                () => _showResetDialog(context),
                 isDestructive: true,
               ),
             ],

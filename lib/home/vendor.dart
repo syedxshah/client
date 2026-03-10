@@ -1,4 +1,6 @@
+import 'dart:math';
 import 'package:client/backend/backvender.dart';
+import 'package:client/backend/pvendorlist.dart';
 import 'package:flutter/material.dart';
 
 class Vendor extends StatefulWidget {
@@ -15,7 +17,17 @@ class _VendorState extends State<Vendor> {
   final phoneCtrl = TextEditingController();
   final addressCtrl = TextEditingController();
   final emailCtrl = TextEditingController();
-  final uidCtrl = TextEditingController();
+
+  String _generateUID() {
+    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+    final random = Random();
+    return String.fromCharCodes(
+      Iterable.generate(
+        8,
+        (_) => chars.codeUnitAt(random.nextInt(chars.length)),
+      ),
+    );
+  }
 
   // Local list to store vendors since backend is not active
   List<Map<String, String>> vendors = [];
@@ -59,6 +71,8 @@ class _VendorState extends State<Vendor> {
 
   // --- ADD VENDOR DIALOG ---
   void _showAddVendorDialog() {
+    String generatedUID = _generateUID();
+
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
@@ -68,11 +82,33 @@ class _VendorState extends State<Vendor> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              Container(
+                padding: const EdgeInsets.all(12),
+                margin: const EdgeInsets.only(bottom: 8),
+                decoration: BoxDecoration(
+                  color: Colors.indigo[50],
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: Colors.indigo),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.perm_identity, color: Colors.indigo),
+                    const SizedBox(width: 10),
+                    Text(
+                      'UID: $generatedUID',
+                      style: const TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 16,
+                        color: Colors.indigo,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
               _buildTextField(nameCtrl, 'Full Name', Icons.person),
               _buildTextField(phoneCtrl, 'Phone Number', Icons.phone),
               _buildTextField(addressCtrl, 'Office Address', Icons.location_on),
               _buildTextField(emailCtrl, 'Email Address', Icons.email),
-              _buildTextField(uidCtrl, 'UID', Icons.perm_identity),
             ],
           ),
         ),
@@ -85,7 +121,7 @@ class _VendorState extends State<Vendor> {
             style: ElevatedButton.styleFrom(backgroundColor: Colors.indigo),
             onPressed: () {
               if (nameCtrl.text.isNotEmpty) {
-                showlist();
+                showlistWithUID(generatedUID);
                 Navigator.pop(context);
               }
             },
@@ -99,17 +135,16 @@ class _VendorState extends State<Vendor> {
     );
   }
 
-  void showlist() async {
+  void showlistWithUID(String uid) async {
     if (nameCtrl.text.isEmpty ||
         phoneCtrl.text.isEmpty ||
-        addressCtrl.text.isEmpty ||
-        uidCtrl.text.isEmpty) {
+        addressCtrl.text.isEmpty) {
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(const SnackBar(content: Text('Please fill all fields')));
     } else {
       if (await venderDB.addvender(
-        uidCtrl.text,
+        uid,
         nameCtrl.text,
         phoneCtrl.text,
         addressCtrl.text,
@@ -125,17 +160,21 @@ class _VendorState extends State<Vendor> {
             'phone': phoneCtrl.text,
             'address': addressCtrl.text,
             'email': emailCtrl.text,
-            'uid': uidCtrl.text,
+            'uid': uid,
           });
           _filterVendors(_searchController.text);
         });
+        // Clear text fields after adding
+        nameCtrl.clear();
+        phoneCtrl.clear();
+        addressCtrl.clear();
+        emailCtrl.clear();
       } else {
         ScaffoldMessenger.of(
           context,
         ).showSnackBar(const SnackBar(content: Text('Failed to add vendor')));
       }
     }
-    ;
   }
 
   Widget _buildTextField(
@@ -262,6 +301,109 @@ class _VendorState extends State<Vendor> {
                               color: Colors.redAccent,
                             ),
                             onPressed: () async {
+                              // Check for related data
+                              PurchasingVendorList pvendorList =
+                                  PurchasingVendorList.getInstance();
+                              int entryCount = await pvendorList
+                                  .getVendorEntryCount(vendor['uid']!);
+
+                              // Show warning dialog
+                              bool? confirm = await showDialog<bool>(
+                                context: context,
+                                builder: (ctx) => AlertDialog(
+                                  title: const Row(
+                                    children: [
+                                      Icon(
+                                        Icons.warning_amber_rounded,
+                                        color: Colors.red,
+                                      ),
+                                      SizedBox(width: 10),
+                                      Text('Delete Vendor'),
+                                    ],
+                                  ),
+                                  content: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        'Are you sure you want to delete "${vendor['name']}"?',
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 12),
+                                      if (entryCount > 0)
+                                        Container(
+                                          padding: const EdgeInsets.all(12),
+                                          decoration: BoxDecoration(
+                                            color: Colors.red.shade50,
+                                            borderRadius: BorderRadius.circular(
+                                              8,
+                                            ),
+                                            border: Border.all(
+                                              color: Colors.red.shade200,
+                                            ),
+                                          ),
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              const Text(
+                                                '⚠️ Warning: This will also delete:',
+                                                style: TextStyle(
+                                                  fontWeight: FontWeight.bold,
+                                                  color: Colors.red,
+                                                ),
+                                              ),
+                                              const SizedBox(height: 8),
+                                              Text(
+                                                '• $entryCount stock/process entries',
+                                              ),
+                                              const Text(
+                                                '• All grey stock records',
+                                              ),
+                                              const Text(
+                                                '• All dying/kari/print/shrink entries',
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      const SizedBox(height: 12),
+                                      const Text(
+                                        'This action cannot be undone!',
+                                        style: TextStyle(color: Colors.grey),
+                                      ),
+                                    ],
+                                  ),
+                                  actions: [
+                                    TextButton(
+                                      onPressed: () =>
+                                          Navigator.pop(ctx, false),
+                                      child: const Text('Cancel'),
+                                    ),
+                                    ElevatedButton(
+                                      style: ElevatedButton.styleFrom(
+                                        backgroundColor: Colors.red,
+                                      ),
+                                      onPressed: () => Navigator.pop(ctx, true),
+                                      child: const Text(
+                                        'Delete All',
+                                        style: TextStyle(color: Colors.white),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              );
+
+                              if (confirm != true) return;
+
+                              // Delete all related data first
+                              await pvendorList.deleteAllVendorData(
+                                vendor['uid']!,
+                              );
+
+                              // Then delete the vendor
                               var a = await venderDB.deletevender(
                                 vendor['uid']!,
                               );
@@ -276,8 +418,9 @@ class _VendorState extends State<Vendor> {
                                 ScaffoldMessenger.of(context).showSnackBar(
                                   const SnackBar(
                                     content: Text(
-                                      'Vendor deleted successfully',
+                                      'Vendor and all related data deleted successfully',
                                     ),
+                                    backgroundColor: Colors.green,
                                   ),
                                 );
                                 showvlist();

@@ -83,4 +83,18 @@ class Vender {
     );
     return res > 0;
   }
+
+  // Reset all data - drop database file
+  Future<void> dropAllTables() async {
+    Directory dirPath = await getApplicationDocumentsDirectory();
+    String path = join(dirPath.path, "vender.db");
+    File dbFile = File(path);
+    if (await dbFile.exists()) {
+      if (_myvender != null) {
+        await _myvender!.close();
+        _myvender = null;
+      }
+      await dbFile.delete();
+    }
+  }
 }

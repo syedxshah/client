@@ -2,6 +2,8 @@ import 'package:client/home/cloth.dart';
 import 'package:client/home/customer.dart';
 import 'package:client/home/khata.dart';
 import 'package:client/home/purchasing.dart';
+import 'package:client/home/pvendergrey.dart';
+import 'package:client/home/pvendor.dart';
 import 'package:client/home/selling.dart';
 import 'package:client/home/vendor.dart';
 import 'package:client/screens/password.dart';
@@ -19,6 +21,7 @@ class Main extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      debugShowCheckedModeBanner: false,
       initialRoute: '/',
       routes: {
         '/': (context) => PasswordPage(),
@@ -30,6 +33,18 @@ class Main extends StatelessWidget {
         '/selling': (context) => Selling(),
         '/khata': (context) => Khata(),
         '/cloth': (context) => Cloth(),
+        '/pvendor': (context) => Pvendor(
+          uid: ModalRoute.of(context)!.settings.arguments as String,
+          name: ModalRoute.of(context)!.settings.arguments as String,
+        ),
+        '/pvendorgrey': (context) => VenderGrey(
+          uid: ModalRoute.of(context)!.settings.arguments as String,
+          name: ModalRoute.of(context)!.settings.arguments as String,
+          maxMeter: ModalRoute.of(context)!.settings.arguments as double,
+          greyTotalPrice: ModalRoute.of(context)!.settings.arguments as double,
+          suid: '',
+          vendorUid: '',
+        ),
       },
     );
   }
