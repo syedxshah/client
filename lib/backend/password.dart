@@ -25,7 +25,6 @@ class PASS {
     } catch (e) {
       return 0;
     }
-    return 0;
   }
 
   Future<int> writePassword(String password) async {
@@ -35,8 +34,8 @@ class PASS {
       return 1;
     } else {
       await file.create();
-      return 0;
+      await file.writeAsString(password);
+      return 1;
     }
-    return 0;
   }
 }

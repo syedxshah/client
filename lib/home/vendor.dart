@@ -407,7 +407,7 @@ class _VendorState extends State<Vendor> {
                               var a = await venderDB.deletevender(
                                 vendor['uid']!,
                               );
-                              if (a != null && a == false) {
+                              if (a == false) {
                                 ScaffoldMessenger.of(context).showSnackBar(
                                   const SnackBar(
                                     content: Text('Failed to delete vendor'),

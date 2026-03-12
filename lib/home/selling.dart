@@ -1,10 +1,16 @@
+import 'package:client/backend/backvender.dart';
 import 'package:client/backend/bcash.dart';
 import 'package:client/backend/bcredit.dart';
+import 'package:client/backend/bcustomer.dart';
+import 'package:client/backend/bcustomer_balance.dart';
+import 'package:client/backend/bdamage.dart';
 import 'package:client/backend/binvoice_printer.dart';
 import 'package:client/backend/bsales.dart';
 import 'package:client/backend/pvendorlist.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 class Selling extends StatefulWidget {
   const Selling({super.key});
@@ -20,12 +26,17 @@ class _SellingState extends State<Selling> {
 
   CashDB cashDB = CashDB.getInstance;
   CreditDB creditDB = CreditDB.getInstance;
+  Customer customerDB = Customer.getInstance;
+  CustomerBalanceDB customerBalanceDB = CustomerBalanceDB.getInstance;
+  DamageDB damageDB = DamageDB.getInstance;
   PurchasingVendorList vendorListDB = PurchasingVendorList.getInstance();
   SalesDB salesDB = SalesDB.getInstance;
+  Vender venderDB = Vender.getInstance;
 
   List<Map<String, dynamic>> salesList = [];
   List<Map<String, dynamic>> filteredSales = [];
-  List<Map<String, dynamic>> availableItems = [];
+  List<Map<String, dynamic>> availableItems = []; // Finished goods (Thaan)
+  List<Map<String, dynamic>> availableCutPieces = []; // Cut pieces
   List<Map<String, dynamic>> groupedInvoices = [];
 
   double todaySales = 0;
@@ -44,18 +55,75 @@ class _SellingState extends State<Selling> {
     super.dispose();
   }
 
+  /// Copy invoice path to clipboard and open WhatsApp Web
+  /// User just presses Ctrl+V in WhatsApp to paste the file path
+  Future<void> _sendToWhatsApp(
+    BuildContext context,
+    String filePath,
+    String phone,
+  ) async {
+    // Copy file path to clipboard
+    await Clipboard.setData(ClipboardData(text: filePath));
+
+    // Clean phone number - remove spaces, dashes, parentheses
+    phone = phone.replaceAll(RegExp(r'[\s\-\(\)]'), '');
+
+    // Format phone for WhatsApp (needs international format without +)
+    if (phone.isNotEmpty) {
+      // Remove + if present
+      phone = phone.replaceAll('+', '');
+
+      // If starts with 0, remove it and add Pakistan country code
+      if (phone.startsWith('0')) {
+        phone = '92${phone.substring(1)}';
+      }
+      // If doesn't start with country code, add Pakistan code
+      else if (!phone.startsWith('92') && phone.length == 10) {
+        phone = '92$phone';
+      }
+    }
+
+    // Open WhatsApp Web with phone number
+    String whatsappUrl = 'https://web.whatsapp.com/send';
+    if (phone.isNotEmpty) {
+      whatsappUrl += '?phone=$phone';
+    }
+
+    final uri = Uri.parse(whatsappUrl);
+    if (await canLaunchUrl(uri)) {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    }
+
+    // Show snackbar with instructions
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            '📋 Path copied! Click Attach → Document → Press Ctrl+V → Enter',
+          ),
+          backgroundColor: Color(0xFF25D366),
+          duration: Duration(seconds: 5),
+        ),
+      );
+    }
+  }
+
   Future<void> _loadSalesData() async {
     setState(() => isLoading = true);
 
-    // Load available finished goods
+    // Load available finished goods (Thaan)
     List<Map<String, dynamic>> items = await vendorListDB.getAllFinishedGoods();
+
+    // Load available cut pieces
+    List<Map<String, dynamic>> cutPieces = await vendorListDB
+        .getAvailableCutPieces();
 
     // Load existing sales from database
     List<Map<String, dynamic>> sales = await salesDB.getAllSales();
     double todayTotal = await salesDB.getTodaySales();
 
     setState(() {
-      // Create mutable copies of the items
+      // Create mutable copies of the items (Thaan)
       availableItems = items
           .where((item) {
             double meter = (item['totalMeter'] as num?)?.toDouble() ?? 0;
@@ -63,6 +131,17 @@ class _SellingState extends State<Selling> {
           })
           .map((item) => Map<String, dynamic>.from(item))
           .toList();
+
+      // Create mutable copies of cut pieces
+      availableCutPieces = cutPieces
+          .where((item) {
+            double available =
+                (item['availableMeter'] as num?)?.toDouble() ?? 0;
+            return available > 0;
+          })
+          .map((item) => Map<String, dynamic>.from(item))
+          .toList();
+
       salesList = sales
           .map(
             (s) => {
@@ -77,6 +156,8 @@ class _SellingState extends State<Selling> {
               'rate': s['rate'],
               'total': s['total'],
               'paymentMethod': s['paymentMethod'],
+              'cashAmount': s['cashAmount'] ?? 0,
+              'creditAmount': s['creditAmount'] ?? 0,
               'date': DateTime.parse(s['date']),
             },
           )
@@ -119,6 +200,8 @@ class _SellingState extends State<Selling> {
         'customerName': firstItem['customerName'],
         'phone': firstItem['phone'],
         'paymentMethod': firstItem['paymentMethod'],
+        'cashAmount': firstItem['cashAmount'] ?? 0,
+        'creditAmount': firstItem['creditAmount'] ?? 0,
         'date': firstItem['date'],
         'itemCount': items.length,
         'totalThaan': totalThaan,
@@ -168,14 +251,43 @@ class _SellingState extends State<Selling> {
   void _showPaymentMethodDialog({
     required String invoiceId,
     required String customerName,
+    required String customerId,
     required String phone,
     required double totalAmount,
     required List<Map<String, dynamic>> items,
-  }) {
+  }) async {
     String paymentMethod = 'cash'; // 'cash', 'credit', 'split'
     final cashAmountCtrl = TextEditingController();
     double cashAmount = totalAmount;
     double creditAmount = 0;
+    double advanceAmount = 0; // Extra payment to save as customer balance
+    bool autoRecordAdvance = true; // Auto-record excess as advance
+
+    // Get customer balance
+    double customerBalance = 0.0;
+    if (customerId.isNotEmpty) {
+      customerBalance = await customerBalanceDB.getCustomerBalance(customerId);
+    }
+
+    // Adjust effective total based on balance
+    // If customer has positive balance (advance), reduce the bill
+    // If customer has negative balance (owes), show it
+    double effectiveTotal = totalAmount;
+    double balanceApplied = 0.0;
+
+    if (customerBalance > 0) {
+      // Customer has advance payment
+      if (customerBalance >= totalAmount) {
+        balanceApplied = totalAmount;
+        effectiveTotal = 0;
+      } else {
+        balanceApplied = customerBalance;
+        effectiveTotal = totalAmount - customerBalance;
+      }
+      cashAmount = effectiveTotal;
+    } else {
+      cashAmount = totalAmount;
+    }
 
     showDialog(
       context: context,
@@ -202,95 +314,131 @@ class _SellingState extends State<Selling> {
             ),
             content: SizedBox(
               width: 400,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  // Total Amount Display
-                  Container(
-                    padding: const EdgeInsets.all(16),
-                    decoration: BoxDecoration(
-                      color: Colors.deepOrange.withOpacity(0.1),
-                      borderRadius: BorderRadius.circular(12),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    // Total Amount Display
+                    Container(
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color: Colors.deepOrange.withOpacity(0.1),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text(
+                            'Total Amount',
+                            style: TextStyle(fontSize: 16),
+                          ),
+                          Text(
+                            '$currency ${totalAmount.toStringAsFixed(0)}',
+                            style: const TextStyle(
+                              fontSize: 22,
+                              fontWeight: FontWeight.bold,
+                              color: Colors.deepOrange,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        const Text(
-                          'Total Amount',
-                          style: TextStyle(fontSize: 16),
-                        ),
-                        Text(
-                          '$currency ${totalAmount.toStringAsFixed(0)}',
-                          style: const TextStyle(
-                            fontSize: 22,
-                            fontWeight: FontWeight.bold,
-                            color: Colors.deepOrange,
+
+                    // Customer Balance Display
+                    if (customerId.isNotEmpty && customerBalance != 0) ...[
+                      const SizedBox(height: 12),
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: customerBalance > 0
+                              ? Colors.green.withOpacity(0.1)
+                              : Colors.red.withOpacity(0.1),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: customerBalance > 0
+                                ? Colors.green
+                                : Colors.red,
+                            width: 1,
                           ),
                         ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 20),
+                        child: Column(
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Row(
+                                  children: [
+                                    Icon(
+                                      customerBalance > 0
+                                          ? Icons.account_balance_wallet
+                                          : Icons.warning_amber_rounded,
+                                      size: 18,
+                                      color: customerBalance > 0
+                                          ? Colors.green
+                                          : Colors.red,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Text(
+                                      customerBalance > 0
+                                          ? 'Customer Advance'
+                                          : 'Customer Owes',
+                                      style: TextStyle(
+                                        fontSize: 14,
+                                        color: customerBalance > 0
+                                            ? Colors.green[700]
+                                            : Colors.red[700],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                Text(
+                                  customerBalance > 0
+                                      ? '+$currency ${customerBalance.toStringAsFixed(0)}'
+                                      : '-$currency ${customerBalance.abs().toStringAsFixed(0)}',
+                                  style: TextStyle(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.bold,
+                                    color: customerBalance > 0
+                                        ? Colors.green
+                                        : Colors.red,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            if (balanceApplied > 0) ...[
+                              const SizedBox(height: 8),
+                              const Divider(height: 1),
+                              const SizedBox(height: 8),
+                              Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  const Text(
+                                    'Amount to Pay',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                  Text(
+                                    '$currency ${effectiveTotal.toStringAsFixed(0)}',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 18,
+                                      color: Colors.deepOrange,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 20),
 
-                  const Text(
-                    'SELECT PAYMENT TYPE',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.bold,
-                      color: Colors.grey,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-
-                  // Payment Options
-                  _buildPaymentOption(
-                    icon: Icons.payments,
-                    label: 'Full Cash',
-                    subtitle: 'Pay full amount in cash',
-                    color: Colors.green,
-                    isSelected: paymentMethod == 'cash',
-                    onTap: () => setDialogState(() {
-                      paymentMethod = 'cash';
-                      cashAmount = totalAmount;
-                      creditAmount = 0;
-                    }),
-                  ),
-                  const SizedBox(height: 8),
-                  _buildPaymentOption(
-                    icon: Icons.credit_card,
-                    label: 'Full Credit',
-                    subtitle: 'Add to credit (udhaar)',
-                    color: Colors.teal,
-                    isSelected: paymentMethod == 'credit',
-                    onTap: () => setDialogState(() {
-                      paymentMethod = 'credit';
-                      cashAmount = 0;
-                      creditAmount = totalAmount;
-                    }),
-                  ),
-                  const SizedBox(height: 8),
-                  _buildPaymentOption(
-                    icon: Icons.call_split,
-                    label: 'Split Payment',
-                    subtitle: 'Partial cash + credit',
-                    color: Colors.orange,
-                    isSelected: paymentMethod == 'split',
-                    onTap: () => setDialogState(() {
-                      paymentMethod = 'split';
-                      cashAmount = totalAmount * 0.5;
-                      creditAmount = totalAmount * 0.5;
-                      cashAmountCtrl.text = cashAmount.toStringAsFixed(0);
-                    }),
-                  ),
-
-                  // Split Amount Input
-                  if (paymentMethod == 'split') ...[
-                    const SizedBox(height: 16),
-                    const Divider(),
-                    const SizedBox(height: 8),
                     const Text(
-                      'SPLIT DETAILS',
+                      'SELECT PAYMENT TYPE',
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.bold,
@@ -298,92 +446,241 @@ class _SellingState extends State<Selling> {
                       ),
                     ),
                     const SizedBox(height: 12),
-                    TextField(
-                      controller: cashAmountCtrl,
-                      keyboardType: TextInputType.number,
-                      decoration: InputDecoration(
-                        labelText: 'Cash Amount ($currency)',
-                        prefixIcon: const Icon(Icons.payments, size: 20),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 14,
+
+                    // Payment Options
+                    _buildPaymentOption(
+                      icon: Icons.payments,
+                      label: 'Full Cash',
+                      subtitle: 'Pay full amount in cash',
+                      color: Colors.green,
+                      isSelected: paymentMethod == 'cash',
+                      onTap: () => setDialogState(() {
+                        paymentMethod = 'cash';
+                        cashAmount = totalAmount;
+                        creditAmount = 0;
+                      }),
+                    ),
+                    const SizedBox(height: 8),
+                    _buildPaymentOption(
+                      icon: Icons.credit_card,
+                      label: 'Full Credit',
+                      subtitle: 'Add to credit (udhaar)',
+                      color: Colors.teal,
+                      isSelected: paymentMethod == 'credit',
+                      onTap: () => setDialogState(() {
+                        paymentMethod = 'credit';
+                        cashAmount = 0;
+                        creditAmount = totalAmount;
+                      }),
+                    ),
+                    const SizedBox(height: 8),
+                    _buildPaymentOption(
+                      icon: Icons.call_split,
+                      label: 'Split Payment',
+                      subtitle: 'Partial cash + credit',
+                      color: Colors.orange,
+                      isSelected: paymentMethod == 'split',
+                      onTap: () => setDialogState(() {
+                        paymentMethod = 'split';
+                        cashAmount = totalAmount * 0.5;
+                        creditAmount = totalAmount * 0.5;
+                        cashAmountCtrl.text = cashAmount.toStringAsFixed(0);
+                      }),
+                    ),
+
+                    // Split Amount Input
+                    if (paymentMethod == 'split') ...[
+                      const SizedBox(height: 16),
+                      const Divider(),
+                      const SizedBox(height: 8),
+                      const Text(
+                        'SPLIT DETAILS',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.grey,
                         ),
                       ),
-                      onChanged: (val) {
-                        double cash = double.tryParse(val) ?? 0;
-                        if (cash > totalAmount) cash = totalAmount;
-                        if (cash < 0) cash = 0;
-                        setDialogState(() {
-                          cashAmount = cash;
-                          creditAmount = totalAmount - cash;
-                        });
-                      },
-                    ),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Container(
-                            padding: const EdgeInsets.all(12),
-                            decoration: BoxDecoration(
-                              color: Colors.green[50],
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Column(
-                              children: [
-                                const Text(
-                                  'Cash',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: Colors.grey,
-                                  ),
-                                ),
-                                Text(
-                                  '$currency ${cashAmount.toStringAsFixed(0)}',
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    color: Colors.green,
-                                  ),
-                                ),
-                              ],
-                            ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: cashAmountCtrl,
+                        keyboardType: TextInputType.number,
+                        decoration: InputDecoration(
+                          labelText: 'Cash Amount ($currency)',
+                          prefixIcon: const Icon(Icons.payments, size: 20),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 14,
                           ),
                         ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Container(
-                            padding: const EdgeInsets.all(12),
-                            decoration: BoxDecoration(
-                              color: Colors.teal[50],
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Column(
-                              children: [
-                                const Text(
-                                  'Credit',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: Colors.grey,
+                        onChanged: (val) {
+                          double cash = double.tryParse(val) ?? 0;
+                          if (cash < 0) cash = 0;
+                          setDialogState(() {
+                            cashAmount = cash;
+                            // Formula: creditAmount = totalAmount - cash - preBalance (balanceApplied)
+                            double sendingAmount =
+                                totalAmount - cash - balanceApplied;
+                            if (sendingAmount > 0) {
+                              // Customer still owes - create credit
+                              creditAmount = sendingAmount;
+                              advanceAmount = 0;
+                            } else {
+                              // Balance + cash covers total, no credit needed
+                              creditAmount = 0;
+                              // Excess becomes advance
+                              advanceAmount =
+                                  -sendingAmount; // Convert negative to positive
+                            }
+                          });
+                        },
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Container(
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: Colors.green[50],
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Column(
+                                children: [
+                                  const Text(
+                                    'Cash',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: Colors.grey,
+                                    ),
                                   ),
-                                ),
-                                Text(
-                                  '$currency ${creditAmount.toStringAsFixed(0)}',
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    color: Colors.teal,
+                                  Text(
+                                    '$currency ${cashAmount.toStringAsFixed(0)}',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      color: Colors.green,
+                                    ),
                                   ),
-                                ),
-                              ],
+                                ],
+                              ),
                             ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Container(
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: advanceAmount > 0
+                                    ? Colors.blue[50]
+                                    : Colors.teal[50],
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Column(
+                                children: [
+                                  Text(
+                                    advanceAmount > 0 ? 'Advance' : 'Credit',
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      color: Colors.grey,
+                                    ),
+                                  ),
+                                  Text(
+                                    advanceAmount > 0
+                                        ? '+$currency ${advanceAmount.toStringAsFixed(0)}'
+                                        : '$currency ${creditAmount.toStringAsFixed(0)}',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      color: advanceAmount > 0
+                                          ? Colors.blue
+                                          : Colors.teal,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      // Show auto-record option when advance amount exists
+                      if (advanceAmount > 0) ...[
+                        const SizedBox(height: 12),
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: autoRecordAdvance
+                                ? Colors.green[50]
+                                : Colors.orange[50],
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color: autoRecordAdvance
+                                  ? Colors.green[300]!
+                                  : Colors.orange[300]!,
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Icon(
+                                    autoRecordAdvance
+                                        ? Icons.check_circle
+                                        : Icons.info_outline,
+                                    size: 18,
+                                    color: autoRecordAdvance
+                                        ? Colors.green[700]
+                                        : Colors.orange[700],
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    'Extra: $currency${advanceAmount.toStringAsFixed(0)}',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      color: autoRecordAdvance
+                                          ? Colors.green[700]
+                                          : Colors.orange[700],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                              Row(
+                                children: [
+                                  SizedBox(
+                                    height: 24,
+                                    width: 24,
+                                    child: Checkbox(
+                                      value: autoRecordAdvance,
+                                      onChanged: (val) {
+                                        setDialogState(() {
+                                          autoRecordAdvance = val ?? true;
+                                        });
+                                      },
+                                      activeColor: Colors.green,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      'Auto-record as customer advance (affects balance, transactions)',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: Colors.grey[700],
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
                           ),
                         ),
                       ],
-                    ),
+                    ],
                   ],
-                ],
+                ),
               ),
             ),
             actions: [
@@ -397,7 +694,20 @@ class _SellingState extends State<Selling> {
                   String description =
                       'Sale: ${items.map((i) => i['name']).join(', ')}';
 
-                  // Save cash portion
+                  // Calculate actual payment amount (cash received - may include advance for next time)
+                  double actualPaid = cashAmount;
+
+                  // If customer had advance balance that was applied
+                  if (balanceApplied > 0) {
+                    actualPaid = cashAmount + balanceApplied;
+                  }
+
+                  // If auto-record advance is disabled, cap actualPaid to totalAmount
+                  if (!autoRecordAdvance && advanceAmount > 0) {
+                    actualPaid = totalAmount; // Only record up to bill amount
+                  }
+
+                  // Save cash portion (only if actual cash is received)
                   if (cashAmount > 0) {
                     await cashDB.addCashTransaction(
                       type: 'income',
@@ -416,6 +726,7 @@ class _SellingState extends State<Selling> {
                       type: 'receivable',
                       source: 'sale',
                       referenceId: invoiceId,
+                      customerId: customerId,
                       customerName: customerName,
                       phone: phone,
                       totalAmount: creditAmount,
@@ -423,11 +734,87 @@ class _SellingState extends State<Selling> {
                     );
                   }
 
-                  // Update finished goods stock in database
+                  // Update customer balance
+                  // billAmount = totalAmount, paidAmount = cashAmount (actual cash paid)
+                  // If credit is taken, paid is less than bill, balance becomes negative
+                  if (customerId.isNotEmpty) {
+                    await customerBalanceDB.recordSaleTransaction(
+                      customerId: customerId,
+                      customerName: customerName,
+                      billAmount: totalAmount,
+                      paidAmount: actualPaid,
+                      referenceId: invoiceId,
+                      description: description,
+                    );
+                  }
+
+                  // Auto-deduct from pending credits if advance is being recorded
+                  double creditDeducted = 0;
+                  if (autoRecordAdvance &&
+                      advanceAmount > 0 &&
+                      customerId.isNotEmpty) {
+                    creditDeducted = await creditDB
+                        .autoDeductFromPendingCredits(
+                          customerId: customerId,
+                          customerName: customerName,
+                          amount: advanceAmount,
+                        );
+                    // Note: No separate cash transaction needed - the excess was already
+                    // included in the original cashAmount. The credit records track
+                    // the payments via recordPayment() internally.
+                  }
+
+                  // Update stock in database (finished goods or cut pieces)
                   for (var item in items) {
-                    if (item['itemId'] != null) {
-                      double soldMeter = (item['meters'] as num).toDouble();
-                      // Get current meter from availableItems
+                    double soldMeter = (item['meters'] as num).toDouble();
+                    bool isItemCutPiece = item['isCutPiece'] == true;
+
+                    if (isItemCutPiece && item['cutPieceId'] != null) {
+                      // Update cut piece sold meter
+                      int cutPieceIdx = availableCutPieces.indexWhere(
+                        (i) => i['id'] == item['cutPieceId'],
+                      );
+                      if (cutPieceIdx != -1) {
+                        double currentAvailable =
+                            (availableCutPieces[cutPieceIdx]['availableMeter']
+                                    as num?)
+                                ?.toDouble() ??
+                            0;
+                        double originalMeter =
+                            (availableCutPieces[cutPieceIdx]['meter'] as num?)
+                                ?.toDouble() ??
+                            0;
+                        // Calculate new sold meter (original - current available)
+                        double newSoldMeter = originalMeter - currentAvailable;
+
+                        await vendorListDB.updateCutPieceSoldMeter(
+                          vendorUid: item['vendorUid'],
+                          cutPieceId: item['cutPieceId'],
+                          soldMeter: newSoldMeter,
+                        );
+                      }
+
+                      // Save cut piece sale to sales table
+                      await salesDB.addSaleEntry(
+                        invoiceId: invoiceId,
+                        customerId: customerId.isNotEmpty
+                            ? customerId
+                            : customerName,
+                        customerName: customerName,
+                        phone: phone,
+                        itemName: '${item['name']} (Cut Piece)',
+                        itemDescription: item['description'] ?? '',
+                        itemId: item['cutPieceId'],
+                        thaan: 1,
+                        meter: soldMeter,
+                        rate: (item['rate'] as num).toDouble(),
+                        total: (item['total'] as num).toDouble(),
+                        paymentMethod: paymentMethod,
+                        cashAmount: cashAmount,
+                        creditAmount: creditAmount,
+                      );
+                    } else if (item['itemId'] != null) {
+                      // Update finished goods meter
                       int idx = availableItems.indexWhere(
                         (i) => i['id'] == item['itemId'],
                       );
@@ -447,7 +834,9 @@ class _SellingState extends State<Selling> {
                       // Save sale item to sales table
                       await salesDB.addSaleEntry(
                         invoiceId: invoiceId,
-                        customerId: customerName,
+                        customerId: customerId.isNotEmpty
+                            ? customerId
+                            : customerName,
                         customerName: customerName,
                         phone: phone,
                         itemName: item['name'],
@@ -471,10 +860,32 @@ class _SellingState extends State<Selling> {
                   await _loadSalesData();
 
                   Navigator.pop(context);
+
+                  // Show appropriate message based on balance
+                  String balanceMsg = '';
+                  if (customerId.isNotEmpty) {
+                    double newBalance = await customerBalanceDB
+                        .getCustomerBalance(customerId);
+                    if (newBalance > 0) {
+                      balanceMsg =
+                          ' | Advance: $currency${newBalance.toStringAsFixed(0)}';
+                    } else if (newBalance < 0) {
+                      balanceMsg =
+                          ' | Due: $currency${newBalance.abs().toStringAsFixed(0)}';
+                    }
+                  }
+
+                  // Add credit deducted info to message
+                  String creditDeductedMsg = '';
+                  if (creditDeducted > 0) {
+                    creditDeductedMsg =
+                        ' | Credit Cleared: $currency${creditDeducted.toStringAsFixed(0)}';
+                  }
+
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
                       content: Text(
-                        '✓ Sale recorded - Cash: $currency${cashAmount.toStringAsFixed(0)}, Credit: $currency${creditAmount.toStringAsFixed(0)}',
+                        '✓ Sale recorded - Cash: $currency${cashAmount.toStringAsFixed(0)}, Credit: $currency${creditAmount.toStringAsFixed(0)}$balanceMsg$creditDeductedMsg',
                       ),
                       backgroundColor: Colors.green[600],
                     ),
@@ -559,18 +970,29 @@ class _SellingState extends State<Selling> {
   }
 
   // --- NEW SALE DIALOG ---
-  void _showNewSaleDialog() {
+  void _showNewSaleDialog() async {
     final customerNameCtrl = TextEditingController();
     final customerPhoneCtrl = TextEditingController();
+    final customerCityCtrl = TextEditingController();
+    String selectedCustomerId = ''; // Track customer UID for balance
     final thanCtrl = TextEditingController(text: '1');
     final rateCtrl = TextEditingController();
     final meterCtrl = TextEditingController(text: '21');
     final itemSearchCtrl = TextEditingController();
+    final itemDescCtrl = TextEditingController(); // Custom description for item
     List<Map<String, dynamic>> items = [];
     Map<String, dynamic>? selectedItem;
     List<Map<String, dynamic>> filteredItems = List.from(availableItems);
     bool showItemsList = false;
+    bool showCustomersList = false;
     String? validationError;
+
+    // Toggle for Thaan vs Cut Piece
+    bool isCutPieceMode = false;
+
+    // Load customers for autocomplete
+    List<Map<String, dynamic>> allCustomers = await customerDB.Showcustomer();
+    List<Map<String, dynamic>> filteredCustomers = List.from(allCustomers);
 
     showDialog(
       context: context,
@@ -618,11 +1040,26 @@ class _SellingState extends State<Selling> {
                       ),
                     ),
                     const SizedBox(height: 8),
+                    // Customer Name with Autocomplete
                     TextField(
                       controller: customerNameCtrl,
                       decoration: InputDecoration(
-                        labelText: 'Customer Name',
+                        labelText: 'Customer Name (type to search)',
                         prefixIcon: const Icon(Icons.person_outline, size: 20),
+                        suffixIcon: customerNameCtrl.text.isNotEmpty
+                            ? IconButton(
+                                icon: const Icon(Icons.clear, size: 18),
+                                onPressed: () {
+                                  setDialogState(() {
+                                    customerNameCtrl.clear();
+                                    customerPhoneCtrl.clear();
+                                    customerCityCtrl.clear();
+                                    selectedCustomerId = '';
+                                    showCustomersList = false;
+                                  });
+                                },
+                              )
+                            : null,
                         border: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(10),
                         ),
@@ -631,24 +1068,244 @@ class _SellingState extends State<Selling> {
                           vertical: 14,
                         ),
                       ),
+                      onTap: () {
+                        setDialogState(() {
+                          showCustomersList = true;
+                          filteredCustomers = List.from(allCustomers);
+                        });
+                      },
+                      onChanged: (value) {
+                        setDialogState(() {
+                          showCustomersList = true;
+                          if (value.isEmpty) {
+                            filteredCustomers = List.from(allCustomers);
+                          } else {
+                            filteredCustomers = allCustomers.where((c) {
+                              String name =
+                                  c['name']?.toString().toLowerCase() ?? '';
+                              String phone =
+                                  c['phone']?.toString().toLowerCase() ?? '';
+                              String search = value.toLowerCase();
+                              return name.contains(search) ||
+                                  phone.contains(search);
+                            }).toList();
+                          }
+                        });
+                      },
                     ),
-                    const SizedBox(height: 10),
-                    TextField(
-                      controller: customerPhoneCtrl,
-                      keyboardType: TextInputType.phone,
-                      decoration: InputDecoration(
-                        labelText: 'Phone Number',
-                        prefixIcon: const Icon(Icons.phone_outlined, size: 20),
-                        border: OutlineInputBorder(
+                    // Customer suggestions dropdown
+                    if (showCustomersList && filteredCustomers.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Container(
+                        constraints: const BoxConstraints(maxHeight: 150),
+                        decoration: BoxDecoration(
+                          border: Border.all(color: Colors.grey[300]!),
                           borderRadius: BorderRadius.circular(10),
                         ),
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 14,
+                        child: ListView.builder(
+                          shrinkWrap: true,
+                          itemCount: filteredCustomers.length,
+                          itemBuilder: (context, index) {
+                            final customer = filteredCustomers[index];
+                            return ListTile(
+                              dense: true,
+                              title: Text(
+                                customer['name'] ?? '',
+                                style: const TextStyle(fontSize: 14),
+                              ),
+                              subtitle: Text(
+                                '${customer['phone'] ?? ''} • ${customer['city'] ?? ''}',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: Colors.grey[600],
+                                ),
+                              ),
+                              onTap: () {
+                                setDialogState(() {
+                                  customerNameCtrl.text =
+                                      customer['name'] ?? '';
+                                  customerPhoneCtrl.text =
+                                      customer['phone'] ?? '';
+                                  customerCityCtrl.text =
+                                      customer['city'] ?? '';
+                                  selectedCustomerId = customer['uid'] ?? '';
+                                  showCustomersList = false;
+                                });
+                              },
+                            );
+                          },
                         ),
                       ),
+                    ],
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          flex: 2,
+                          child: TextField(
+                            controller: customerPhoneCtrl,
+                            keyboardType: TextInputType.number,
+                            inputFormatters: [
+                              FilteringTextInputFormatter.digitsOnly,
+                            ],
+                            decoration: InputDecoration(
+                              labelText: 'Phone Number',
+                              prefixIcon: const Icon(
+                                Icons.phone_outlined,
+                                size: 20,
+                              ),
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 14,
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          flex: 1,
+                          child: TextField(
+                            controller: customerCityCtrl,
+                            decoration: InputDecoration(
+                              labelText: 'City',
+                              prefixIcon: const Icon(
+                                Icons.location_city,
+                                size: 20,
+                              ),
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 14,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                     const SizedBox(height: 20),
+
+                    // Toggle between Thaan and Cut Piece
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: Colors.grey[100],
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: GestureDetector(
+                              onTap: () {
+                                if (isCutPieceMode) {
+                                  setDialogState(() {
+                                    isCutPieceMode = false;
+                                    selectedItem = null;
+                                    itemSearchCtrl.clear();
+                                    filteredItems = List.from(availableItems);
+                                    showItemsList = false;
+                                    thanCtrl.text = '1';
+                                    meterCtrl.text = '21';
+                                    rateCtrl.clear();
+                                  });
+                                }
+                              },
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 12,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: !isCutPieceMode
+                                      ? Colors.deepOrange
+                                      : Colors.transparent,
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Icon(
+                                      Icons.inventory_2,
+                                      size: 18,
+                                      color: !isCutPieceMode
+                                          ? Colors.white
+                                          : Colors.grey[600],
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      'Thaan',
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        color: !isCutPieceMode
+                                            ? Colors.white
+                                            : Colors.grey[600],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: GestureDetector(
+                              onTap: () {
+                                if (!isCutPieceMode) {
+                                  setDialogState(() {
+                                    isCutPieceMode = true;
+                                    selectedItem = null;
+                                    itemSearchCtrl.clear();
+                                    filteredItems = List.from(
+                                      availableCutPieces,
+                                    );
+                                    showItemsList = false;
+                                    meterCtrl.clear();
+                                    rateCtrl.clear();
+                                  });
+                                }
+                              },
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 12,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: isCutPieceMode
+                                      ? Colors.purple
+                                      : Colors.transparent,
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Icon(
+                                      Icons.content_cut,
+                                      size: 18,
+                                      color: isCutPieceMode
+                                          ? Colors.white
+                                          : Colors.grey[600],
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      'Cut Piece',
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        color: isCutPieceMode
+                                            ? Colors.white
+                                            : Colors.grey[600],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 16),
 
                     const Text(
                       'SELECT ITEM',
@@ -696,10 +1353,13 @@ class _SellingState extends State<Selling> {
                       onChanged: (value) {
                         setDialogState(() {
                           showItemsList = true;
+                          List<Map<String, dynamic>> sourceList = isCutPieceMode
+                              ? availableCutPieces
+                              : availableItems;
                           if (value.isEmpty) {
-                            filteredItems = List.from(availableItems);
+                            filteredItems = List.from(sourceList);
                           } else {
-                            filteredItems = availableItems.where((item) {
+                            filteredItems = sourceList.where((item) {
                               String name =
                                   item['name']?.toString().toLowerCase() ?? '';
                               String desc =
@@ -736,10 +1396,14 @@ class _SellingState extends State<Selling> {
                                 itemCount: filteredItems.length,
                                 itemBuilder: (context, index) {
                                   final item = filteredItems[index];
-                                  double availableMeter =
-                                      (item['totalMeter'] as num?)
-                                          ?.toDouble() ??
-                                      0;
+                                  // For cut pieces use availableMeter, for thaan use totalMeter
+                                  double availableMeter = isCutPieceMode
+                                      ? (item['availableMeter'] as num?)
+                                                ?.toDouble() ??
+                                            0
+                                      : (item['totalMeter'] as num?)
+                                                ?.toDouble() ??
+                                            0;
                                   String description =
                                       item['description']?.toString() ?? '';
                                   String displayName = description.isNotEmpty
@@ -747,6 +1411,13 @@ class _SellingState extends State<Selling> {
                                       : '${item['name']}';
                                   return ListTile(
                                     dense: true,
+                                    leading: isCutPieceMode
+                                        ? Icon(
+                                            Icons.content_cut,
+                                            size: 16,
+                                            color: Colors.purple[400],
+                                          )
+                                        : null,
                                     title: Text(
                                       displayName,
                                       style: const TextStyle(fontSize: 14),
@@ -781,28 +1452,77 @@ class _SellingState extends State<Selling> {
                       Container(
                         padding: const EdgeInsets.all(10),
                         decoration: BoxDecoration(
-                          color: Colors.blue[50],
+                          color: isCutPieceMode
+                              ? Colors.purple[50]
+                              : Colors.blue[50],
                           borderRadius: BorderRadius.circular(8),
                         ),
                         child: Row(
                           children: [
-                            const Icon(
-                              Icons.inventory_2,
+                            Icon(
+                              isCutPieceMode
+                                  ? Icons.content_cut
+                                  : Icons.inventory_2,
                               size: 16,
-                              color: Colors.blue,
+                              color: isCutPieceMode
+                                  ? Colors.purple
+                                  : Colors.blue,
                             ),
                             const SizedBox(width: 8),
                             Text(
-                              'Available: ${((selectedItem!['totalMeter'] as num?)?.toDouble() ?? 0).toStringAsFixed(1)} meters',
-                              style: const TextStyle(
-                                color: Colors.blue,
+                              'Available: ${(isCutPieceMode ? (selectedItem!['availableMeter'] as num?)?.toDouble() ?? 0 : (selectedItem!['totalMeter'] as num?)?.toDouble() ?? 0).toStringAsFixed(1)} meters',
+                              style: TextStyle(
+                                color: isCutPieceMode
+                                    ? Colors.purple
+                                    : Colors.blue,
                                 fontWeight: FontWeight.w500,
                               ),
                             ),
+                            if (isCutPieceMode) ...[
+                              const Spacer(),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: Colors.purple[100],
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: const Text(
+                                  'CUT PIECE',
+                                  style: TextStyle(
+                                    color: Colors.purple,
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ],
                         ),
                       ),
                     ],
+                    const SizedBox(height: 16),
+                    // Item Description Field
+                    TextField(
+                      controller: itemDescCtrl,
+                      decoration: InputDecoration(
+                        labelText: 'Item Description / Notes (optional)',
+                        prefixIcon: const Icon(
+                          Icons.description_outlined,
+                          size: 20,
+                        ),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 14,
+                        ),
+                        hintText: 'e.g. Color, Pattern, Special notes...',
+                      ),
+                    ),
                     const SizedBox(height: 16),
                     const Text(
                       'QUANTITY & RATE',
@@ -815,29 +1535,34 @@ class _SellingState extends State<Selling> {
                     const SizedBox(height: 8),
                     Row(
                       children: [
-                        Expanded(
-                          child: TextField(
-                            controller: thanCtrl,
-                            keyboardType: TextInputType.number,
-                            decoration: InputDecoration(
-                              labelText: 'Thaan (Qty)',
-                              border: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                              contentPadding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 14,
+                        // Hide Thaan field for cut pieces
+                        if (!isCutPieceMode) ...[
+                          Expanded(
+                            child: TextField(
+                              controller: thanCtrl,
+                              keyboardType: TextInputType.number,
+                              decoration: InputDecoration(
+                                labelText: 'Thaan (Qty)',
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 14,
+                                ),
                               ),
                             ),
                           ),
-                        ),
-                        const SizedBox(width: 8),
+                          const SizedBox(width: 8),
+                        ],
                         Expanded(
                           child: TextField(
                             controller: meterCtrl,
                             keyboardType: TextInputType.number,
                             decoration: InputDecoration(
-                              labelText: 'Meters',
+                              labelText: isCutPieceMode
+                                  ? 'Meters to sell'
+                                  : 'Meters',
                               border: OutlineInputBorder(
                                 borderRadius: BorderRadius.circular(10),
                               ),
@@ -871,11 +1596,15 @@ class _SellingState extends State<Selling> {
                     // Calculation preview
                     Builder(
                       builder: (context) {
-                        int thaan = int.tryParse(thanCtrl.text) ?? 0;
+                        int thaan = isCutPieceMode
+                            ? 1
+                            : (int.tryParse(thanCtrl.text) ?? 0);
                         double meter = double.tryParse(meterCtrl.text) ?? 0;
                         double rate = double.tryParse(rateCtrl.text) ?? 0;
                         double calcTotal = thaan * meter * rate;
-                        if (thaan > 0 && meter > 0 && rate > 0) {
+                        if ((isCutPieceMode || thaan > 0) &&
+                            meter > 0 &&
+                            rate > 0) {
                           return Container(
                             padding: const EdgeInsets.all(10),
                             decoration: BoxDecoration(
@@ -886,7 +1615,9 @@ class _SellingState extends State<Selling> {
                               mainAxisAlignment: MainAxisAlignment.center,
                               children: [
                                 Text(
-                                  '$thaan × ${meter.toStringAsFixed(1)}m × $currency$rate = ',
+                                  isCutPieceMode
+                                      ? '${meter.toStringAsFixed(1)}m × $currency$rate = '
+                                      : '$thaan × ${meter.toStringAsFixed(1)}m × $currency$rate = ',
                                   style: TextStyle(color: Colors.grey[700]),
                                 ),
                                 Text(
@@ -943,23 +1674,31 @@ class _SellingState extends State<Selling> {
                             );
                             return;
                           }
-                          int thaan = int.tryParse(thanCtrl.text) ?? 0;
+                          int thaan = isCutPieceMode
+                              ? 1
+                              : (int.tryParse(thanCtrl.text) ?? 0);
                           double meter = double.tryParse(meterCtrl.text) ?? 0;
                           double rate = double.tryParse(rateCtrl.text) ?? 0;
 
-                          if (thaan <= 0 || meter <= 0 || rate <= 0) {
+                          if ((!isCutPieceMode && thaan <= 0) ||
+                              meter <= 0 ||
+                              rate <= 0) {
                             setDialogState(
-                              () => validationError =
-                                  'Please enter valid thaan, meter and rate',
+                              () => validationError = isCutPieceMode
+                                  ? 'Please enter valid meter and rate'
+                                  : 'Please enter valid thaan, meter and rate',
                             );
                             return;
                           }
 
                           double totalMeterNeeded = thaan * meter;
-                          double availableMeter =
-                              (selectedItem!['totalMeter'] as num?)
-                                  ?.toDouble() ??
-                              0;
+                          double availableMeter = isCutPieceMode
+                              ? (selectedItem!['availableMeter'] as num?)
+                                        ?.toDouble() ??
+                                    0
+                              : (selectedItem!['totalMeter'] as num?)
+                                        ?.toDouble() ??
+                                    0;
 
                           if (totalMeterNeeded > availableMeter) {
                             setDialogState(
@@ -971,33 +1710,64 @@ class _SellingState extends State<Selling> {
 
                           double totalPrice = thaan * meter * rate;
 
+                          // Use custom description if provided, otherwise use item's default description
+                          String customDesc =
+                              itemDescCtrl.text.trim().isNotEmpty
+                              ? itemDescCtrl.text.trim()
+                              : (selectedItem!['description'] ?? '');
+
                           setDialogState(() {
                             items.add({
                               'name': selectedItem!['name'],
-                              'description': selectedItem!['description'] ?? '',
+                              'description': customDesc,
                               'itemId': selectedItem!['id'],
                               'vendorUid': selectedItem!['vendorUid'],
-                              'entryId': selectedItem!['entryId'],
+                              'entryId': isCutPieceMode
+                                  ? selectedItem!['finishedGoodsId']
+                                  : selectedItem!['entryId'],
                               'thaan': thaan,
                               'meterPerThaan': meter,
                               'rate': rate,
                               'meters': totalMeterNeeded,
                               'total': totalPrice,
+                              'isCutPiece': isCutPieceMode,
+                              'cutPieceId': isCutPieceMode
+                                  ? selectedItem!['id']
+                                  : null,
                             });
                             // Update available meter in selected item
-                            selectedItem!['totalMeter'] =
-                                availableMeter - totalMeterNeeded;
-                            // Update in availableItems list too
-                            int idx = availableItems.indexWhere(
-                              (i) => i['id'] == selectedItem!['id'],
-                            );
-                            if (idx != -1) {
-                              availableItems[idx]['totalMeter'] =
+                            if (isCutPieceMode) {
+                              selectedItem!['availableMeter'] =
                                   availableMeter - totalMeterNeeded;
+                              // Update in availableCutPieces list too
+                              int idx = availableCutPieces.indexWhere(
+                                (i) => i['id'] == selectedItem!['id'],
+                              );
+                              if (idx != -1) {
+                                availableCutPieces[idx]['availableMeter'] =
+                                    availableMeter - totalMeterNeeded;
+                              }
+                            } else {
+                              selectedItem!['totalMeter'] =
+                                  availableMeter - totalMeterNeeded;
+                              // Update in availableItems list too
+                              int idx = availableItems.indexWhere(
+                                (i) => i['id'] == selectedItem!['id'],
+                              );
+                              if (idx != -1) {
+                                availableItems[idx]['totalMeter'] =
+                                    availableMeter - totalMeterNeeded;
+                              }
                             }
-                            // Keep selected item and rate, only reset thaan and meter for next entry
-                            thanCtrl.text = '1';
-                            meterCtrl.text = '21';
+                            // Reset fields for next entry
+                            if (isCutPieceMode) {
+                              meterCtrl.clear();
+                            } else {
+                              thanCtrl.text = '1';
+                              meterCtrl.text = '21';
+                            }
+                            itemDescCtrl
+                                .clear(); // Clear description for next item
                             // Don't clear rate or selectedItem - allows adding more sub-entries
                             validationError = null;
                           });
@@ -1005,7 +1775,9 @@ class _SellingState extends State<Selling> {
                         icon: const Icon(Icons.add, size: 18),
                         label: const Text('Add Item'),
                         style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.deepOrange,
+                          backgroundColor: isCutPieceMode
+                              ? Colors.purple
+                              : Colors.deepOrange,
                           foregroundColor: Colors.white,
                           padding: const EdgeInsets.symmetric(
                             horizontal: 16,
@@ -1039,6 +1811,8 @@ class _SellingState extends State<Selling> {
                               String itemName = subItems.first['name'];
                               String description =
                                   subItems.first['description'] ?? '';
+                              bool isItemCutPiece =
+                                  subItems.first['isCutPiece'] == true;
                               int totalThaan = subItems.fold(
                                 0,
                                 (sum, i) => sum + (i['thaan'] as int),
@@ -1059,9 +1833,15 @@ class _SellingState extends State<Selling> {
                                 margin: const EdgeInsets.only(bottom: 12),
                                 padding: const EdgeInsets.all(12),
                                 decoration: BoxDecoration(
-                                  color: Colors.grey[100],
+                                  color: isItemCutPiece
+                                      ? Colors.purple[50]
+                                      : Colors.grey[100],
                                   borderRadius: BorderRadius.circular(8),
-                                  border: Border.all(color: Colors.grey[300]!),
+                                  border: Border.all(
+                                    color: isItemCutPiece
+                                        ? Colors.purple[200]!
+                                        : Colors.grey[300]!,
+                                  ),
                                 ),
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -1069,19 +1849,59 @@ class _SellingState extends State<Selling> {
                                     // Item header
                                     Row(
                                       children: [
+                                        if (isItemCutPiece) ...[
+                                          Icon(
+                                            Icons.content_cut,
+                                            size: 16,
+                                            color: Colors.purple[400],
+                                          ),
+                                          const SizedBox(width: 6),
+                                        ],
                                         Expanded(
                                           child: Column(
                                             crossAxisAlignment:
                                                 CrossAxisAlignment.start,
                                             children: [
-                                              Text(
-                                                description.isNotEmpty
-                                                    ? '$itemName ($description)'
-                                                    : itemName,
-                                                style: const TextStyle(
-                                                  fontWeight: FontWeight.bold,
-                                                  fontSize: 14,
-                                                ),
+                                              Row(
+                                                children: [
+                                                  Expanded(
+                                                    child: Text(
+                                                      description.isNotEmpty
+                                                          ? '$itemName ($description)'
+                                                          : itemName,
+                                                      style: const TextStyle(
+                                                        fontWeight:
+                                                            FontWeight.bold,
+                                                        fontSize: 14,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                  if (isItemCutPiece)
+                                                    Container(
+                                                      padding:
+                                                          const EdgeInsets.symmetric(
+                                                            horizontal: 6,
+                                                            vertical: 2,
+                                                          ),
+                                                      decoration: BoxDecoration(
+                                                        color:
+                                                            Colors.purple[100],
+                                                        borderRadius:
+                                                            BorderRadius.circular(
+                                                              4,
+                                                            ),
+                                                      ),
+                                                      child: const Text(
+                                                        'CUT',
+                                                        style: TextStyle(
+                                                          color: Colors.purple,
+                                                          fontSize: 9,
+                                                          fontWeight:
+                                                              FontWeight.bold,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                ],
                                               ),
                                               const SizedBox(height: 4),
                                               Text(
@@ -1100,14 +1920,18 @@ class _SellingState extends State<Selling> {
                                           children: [
                                             Text(
                                               '$currency${totalPrice.toStringAsFixed(0)}',
-                                              style: const TextStyle(
+                                              style: TextStyle(
                                                 fontWeight: FontWeight.bold,
                                                 fontSize: 16,
-                                                color: Colors.deepOrange,
+                                                color: isItemCutPiece
+                                                    ? Colors.purple
+                                                    : Colors.deepOrange,
                                               ),
                                             ),
                                             Text(
-                                              '$totalThaan thaan • ${totalMeters.toStringAsFixed(1)}m',
+                                              isItemCutPiece
+                                                  ? '${totalMeters.toStringAsFixed(1)}m'
+                                                  : '$totalThaan thaan • ${totalMeters.toStringAsFixed(1)}m',
                                               style: TextStyle(
                                                 fontSize: 11,
                                                 color: Colors.grey[600],
@@ -1127,6 +1951,8 @@ class _SellingState extends State<Selling> {
                                       int subIdx = subEntry.key;
                                       var subItem = subEntry.value;
                                       int thaan = subItem['thaan'];
+                                      bool isSubItemCutPiece =
+                                          subItem['isCutPiece'] == true;
                                       double meterPerThaan =
                                           subItem['meterPerThaan'] ??
                                           ((subItem['meters'] as num)
@@ -1162,7 +1988,9 @@ class _SellingState extends State<Selling> {
                                               ),
                                             Expanded(
                                               child: Text(
-                                                '$thaan × ${meterPerThaan.toStringAsFixed(1)}m = ${(subItem['meters'] as num).toStringAsFixed(1)}m',
+                                                isSubItemCutPiece
+                                                    ? '${(subItem['meters'] as num).toStringAsFixed(1)}m'
+                                                    : '$thaan × ${meterPerThaan.toStringAsFixed(1)}m = ${(subItem['meters'] as num).toStringAsFixed(1)}m',
                                                 style: TextStyle(
                                                   fontSize: 12,
                                                   color: Colors.grey[700],
@@ -1183,19 +2011,43 @@ class _SellingState extends State<Selling> {
                                                 double metersToRestore =
                                                     (subItem['meters'] as num)
                                                         .toDouble();
-                                                int itemIdx = availableItems
-                                                    .indexWhere(
-                                                      (i) =>
-                                                          i['id'] ==
-                                                          subItem['itemId'],
-                                                    );
-                                                if (itemIdx != -1) {
-                                                  availableItems[itemIdx]['totalMeter'] =
-                                                      ((availableItems[itemIdx]['totalMeter']
-                                                                  as num?)
-                                                              ?.toDouble() ??
-                                                          0) +
-                                                      metersToRestore;
+                                                bool isItemCutPiece =
+                                                    subItem['isCutPiece'] ==
+                                                    true;
+
+                                                if (isItemCutPiece) {
+                                                  // Restore to cut pieces list
+                                                  int
+                                                  itemIdx = availableCutPieces
+                                                      .indexWhere(
+                                                        (i) =>
+                                                            i['id'] ==
+                                                            subItem['cutPieceId'],
+                                                      );
+                                                  if (itemIdx != -1) {
+                                                    availableCutPieces[itemIdx]['availableMeter'] =
+                                                        ((availableCutPieces[itemIdx]['availableMeter']
+                                                                    as num?)
+                                                                ?.toDouble() ??
+                                                            0) +
+                                                        metersToRestore;
+                                                  }
+                                                } else {
+                                                  // Restore to finished goods list
+                                                  int itemIdx = availableItems
+                                                      .indexWhere(
+                                                        (i) =>
+                                                            i['id'] ==
+                                                            subItem['itemId'],
+                                                      );
+                                                  if (itemIdx != -1) {
+                                                    availableItems[itemIdx]['totalMeter'] =
+                                                        ((availableItems[itemIdx]['totalMeter']
+                                                                    as num?)
+                                                                ?.toDouble() ??
+                                                            0) +
+                                                        metersToRestore;
+                                                  }
                                                 }
                                                 // Find and remove from items list
                                                 int
@@ -1269,18 +2121,45 @@ class _SellingState extends State<Selling> {
               ElevatedButton(
                 onPressed: items.isEmpty
                     ? null
-                    : () {
+                    : () async {
                         String invoiceId =
                             'INV-${DateTime.now().millisecondsSinceEpoch.toString().substring(7)}';
                         String customerName = customerNameCtrl.text.isEmpty
                             ? 'Walk-in Customer'
                             : customerNameCtrl.text;
+                        String customerId = selectedCustomerId;
+
+                        // If customer name is entered but not selected from list, save as new customer
+                        if (customerName != 'Walk-in Customer' &&
+                            selectedCustomerId.isEmpty) {
+                          // Check if customer already exists by name
+                          var existingCustomer = await customerDB
+                              .getCustomerByName(customerName);
+                          if (existingCustomer != null) {
+                            // Use existing customer
+                            customerId =
+                                existingCustomer['uid']?.toString() ?? '';
+                          } else {
+                            // Create new customer with partial details
+                            String? newUid = await customerDB
+                                .addCustomerPartial(
+                                  name: customerName,
+                                  phone: customerPhoneCtrl.text,
+                                  city: customerCityCtrl.text,
+                                );
+                            if (newUid != null) {
+                              customerId = newUid;
+                            }
+                          }
+                        }
+
                         Navigator.pop(context);
 
                         // Show payment method dialog
                         _showPaymentMethodDialog(
                           invoiceId: invoiceId,
                           customerName: customerName,
+                          customerId: customerId,
                           phone: customerPhoneCtrl.text,
                           totalAmount: totalAmount,
                           items: items,
@@ -1310,6 +2189,8 @@ class _SellingState extends State<Selling> {
   void _showSaleDetails(Map<String, dynamic> sale) async {
     String invoiceId = sale['invoiceId'] ?? '';
     String paymentMethod = sale['paymentMethod'] ?? 'cash';
+    String customerId = sale['customerId']?.toString() ?? '';
+    final remarkCtrl = TextEditingController();
 
     // Fetch all items in this invoice
     List<Map<String, dynamic>> invoiceItems = [];
@@ -1320,6 +2201,24 @@ class _SellingState extends State<Selling> {
     // If no items found by invoice, show just the single item
     if (invoiceItems.isEmpty) {
       invoiceItems = [sale];
+    }
+
+    // Get customer ID from first item if not in sale
+    if (customerId.isEmpty && invoiceItems.isNotEmpty) {
+      customerId = invoiceItems.first['customerId']?.toString() ?? '';
+    }
+
+    // Get customer city
+    String customerCity = '';
+    if (customerId.isNotEmpty) {
+      var customer = await customerDB.getCustomerByUid(customerId);
+      customerCity = customer?['city']?.toString() ?? '';
+    }
+
+    // Get customer's previous balance
+    double previousBalance = 0;
+    if (customerId.isNotEmpty) {
+      previousBalance = await customerBalanceDB.getCustomerBalance(customerId);
     }
 
     // Calculate totals
@@ -1337,6 +2236,47 @@ class _SellingState extends State<Selling> {
       return sum + (thaan * meter);
     });
 
+    // Get actual cash and credit amounts
+    double cashAmount = 0;
+    double creditAmount = 0;
+
+    // First try to get from sale data
+    cashAmount = (sale['cashAmount'] as num?)?.toDouble() ?? 0;
+    creditAmount = (sale['creditAmount'] as num?)?.toDouble() ?? 0;
+
+    // If both are 0, calculate from payment method and credit DB
+    if (cashAmount == 0 && creditAmount == 0) {
+      if (paymentMethod == 'cash') {
+        cashAmount = grandTotal;
+        creditAmount = 0;
+      } else if (paymentMethod == 'credit') {
+        cashAmount = 0;
+        creditAmount = grandTotal;
+      } else {
+        // Check credit database for this invoice
+        var creditInfo = await creditDB.getCreditByInvoice(invoiceId);
+        if (creditInfo != null) {
+          creditAmount = (creditInfo['totalAmount'] as num?)?.toDouble() ?? 0;
+          cashAmount = grandTotal - creditAmount;
+        } else {
+          // Split payment - check if we have data in invoiceItems
+          cashAmount =
+              (invoiceItems.first['cashAmount'] as num?)?.toDouble() ?? 0;
+          creditAmount =
+              (invoiceItems.first['creditAmount'] as num?)?.toDouble() ?? 0;
+          if (cashAmount == 0 && creditAmount == 0) {
+            // Fallback to half-half split
+            cashAmount = grandTotal / 2;
+            creditAmount = grandTotal / 2;
+          }
+        }
+      }
+    }
+
+    // Update the sale map with calculated amounts for bill generation
+    sale['cashAmount'] = cashAmount;
+    sale['creditAmount'] = creditAmount;
+
     if (!mounted) return;
 
     showDialog(
@@ -1347,21 +2287,45 @@ class _SellingState extends State<Selling> {
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
             Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+              child: Row(
                 children: [
-                  Text(
-                    'Invoice #$invoiceId',
-                    style: const TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Invoice #$invoiceId',
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        Text(
+                          '${invoiceItems.length} item${invoiceItems.length > 1 ? 's' : ''}',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: Colors.grey[600],
+                          ),
+                        ),
+                      ],
                     ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
                   ),
-                  Text(
-                    '${invoiceItems.length} item${invoiceItems.length > 1 ? 's' : ''}',
-                    style: TextStyle(fontSize: 12, color: Colors.grey[600]),
+                  // Copy Invoice Button
+                  IconButton(
+                    icon: const Icon(Icons.copy, size: 18),
+                    tooltip: 'Copy Invoice No',
+                    onPressed: () {
+                      Clipboard.setData(ClipboardData(text: invoiceId));
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text('Invoice $invoiceId copied!'),
+                          backgroundColor: Colors.green,
+                          duration: const Duration(seconds: 1),
+                        ),
+                      );
+                    },
                   ),
                 ],
               ),
@@ -1494,6 +2458,34 @@ class _SellingState extends State<Selling> {
 
                 const Divider(height: 24),
 
+                // Grand Thaan & Meter Summary
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Colors.blue[50],
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      const Icon(
+                        Icons.inventory_2,
+                        size: 16,
+                        color: Colors.blue,
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        'Total: $totalThaan Thaan • ${totalMeters.toStringAsFixed(1)} Meter',
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          color: Colors.blue[800],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+
                 // Grand Total
                 Container(
                   padding: const EdgeInsets.all(12),
@@ -1522,6 +2514,84 @@ class _SellingState extends State<Selling> {
                     ],
                   ),
                 ),
+
+                // Previous Balance Section
+                if (previousBalance != 0) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: previousBalance > 0
+                          ? Colors.green[50]
+                          : Colors.red[50],
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: previousBalance > 0 ? Colors.green : Colors.red,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(
+                              previousBalance > 0
+                                  ? Icons.account_balance_wallet
+                                  : Icons.warning_amber_rounded,
+                              size: 18,
+                              color: previousBalance > 0
+                                  ? Colors.green
+                                  : Colors.red,
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              previousBalance > 0
+                                  ? 'ADVANCE BALANCE'
+                                  : 'PREVIOUS DUE',
+                              style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                color: previousBalance > 0
+                                    ? Colors.green[800]
+                                    : Colors.red[800],
+                              ),
+                            ),
+                          ],
+                        ),
+                        Text(
+                          previousBalance > 0
+                              ? '+$currency ${previousBalance.toStringAsFixed(0)}'
+                              : '-$currency ${previousBalance.abs().toStringAsFixed(0)}',
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 16,
+                            color: previousBalance > 0
+                                ? Colors.green
+                                : Colors.red,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+
+                // Remark Field
+                const SizedBox(height: 16),
+                TextField(
+                  controller: remarkCtrl,
+                  maxLines: 2,
+                  decoration: InputDecoration(
+                    labelText: 'Remark / Note (optional)',
+                    hintText: 'Add any notes for the bill...',
+                    prefixIcon: const Icon(Icons.note_alt_outlined, size: 20),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 12,
+                    ),
+                  ),
+                ),
               ],
             ),
           ),
@@ -1531,51 +2601,111 @@ class _SellingState extends State<Selling> {
             onPressed: () => Navigator.pop(context),
             child: const Text('Close'),
           ),
-          PopupMenuButton<String>(
-            onSelected: (value) async {
+          // WhatsApp Button
+          ElevatedButton.icon(
+            onPressed: () async {
               try {
-                if (value == 'a4') {
-                  await InvoicePrinter.getInstance.printInvoice(
-                    invoiceId: invoiceId,
-                    customerName: sale['customerName'] ?? 'Walk-in Customer',
-                    customerPhone: (sale['phone'] ?? '').toString(),
-                    items: invoiceItems,
-                    grandTotal: grandTotal,
-                    paymentMethod: paymentMethod,
-                    invoiceDate: sale['date'] is DateTime
-                        ? sale['date']
-                        : DateTime.parse(sale['date'].toString()),
-                    currency: currency,
-                  );
-                } else if (value == 'thermal58') {
-                  await InvoicePrinter.getInstance.printThermalInvoice(
-                    invoiceId: invoiceId,
-                    customerName: sale['customerName'] ?? 'Walk-in Customer',
-                    customerPhone: (sale['phone'] ?? '').toString(),
-                    items: invoiceItems,
-                    grandTotal: grandTotal,
-                    paymentMethod: paymentMethod,
-                    invoiceDate: sale['date'] is DateTime
-                        ? sale['date']
-                        : DateTime.parse(sale['date'].toString()),
-                    currency: currency,
-                    is80mm: false,
-                  );
-                } else if (value == 'thermal80') {
-                  await InvoicePrinter.getInstance.printThermalInvoice(
-                    invoiceId: invoiceId,
-                    customerName: sale['customerName'] ?? 'Walk-in Customer',
-                    customerPhone: (sale['phone'] ?? '').toString(),
-                    items: invoiceItems,
-                    grandTotal: grandTotal,
-                    paymentMethod: paymentMethod,
-                    invoiceDate: sale['date'] is DateTime
-                        ? sale['date']
-                        : DateTime.parse(sale['date'].toString()),
-                    currency: currency,
-                    is80mm: true,
+                // Transform items to new bill format
+                List<Map<String, dynamic>> billItems = [];
+                int srNo = 1;
+                for (var item in invoiceItems) {
+                  String itemName = item['itemName'] ?? '';
+                  String itemDesc = item['itemDescription'] ?? '';
+                  int thaan = (item['thaan'] as num?)?.toInt() ?? 1;
+                  double meter = (item['meter'] as num?)?.toDouble() ?? 0;
+                  billItems.add({
+                    'srNo': srNo++,
+                    'description': itemDesc.isNotEmpty
+                        ? '$itemName ($itemDesc)'
+                        : itemName,
+                    'rem': thaan,
+                    'nug': meter,
+                    'mtrs': thaan * meter,
+                    'rate': (item['rate'] as num?)?.toDouble() ?? 0,
+                    'amount': (item['total'] as num?)?.toDouble() ?? 0,
+                  });
+                }
+
+                // Generate PDF file using new sale bill format
+                final pdfPath = await InvoicePrinter.getInstance
+                    .generateSaleBillPdf(
+                      vno: invoiceId,
+                      partyInv: invoiceId.replaceAll('INV-', ''),
+                      partyName: sale['customerName'] ?? 'Walk-in Customer',
+                      partyUid: customerId,
+                      partyCity: customerCity,
+                      date: sale['date'] is DateTime
+                          ? sale['date']
+                          : DateTime.parse(sale['date'].toString()),
+                      items: billItems,
+                      preBalance: previousBalance,
+                      billAmt: grandTotal,
+                      whatsappNumber: '',
+                      remark: remarkCtrl.text.trim(),
+                    );
+
+                // Copy path and open WhatsApp Web
+                String phone = (sale['phone'] ?? '').toString().trim();
+                await _sendToWhatsApp(context, pdfPath, phone);
+              } catch (e) {
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text('Share error: $e'),
+                      backgroundColor: Colors.red,
+                    ),
                   );
                 }
+              }
+            },
+            icon: const Icon(Icons.chat),
+            label: const Text('WhatsApp'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF25D366),
+              foregroundColor: Colors.white,
+            ),
+          ),
+          const SizedBox(width: 8),
+          // Print Button
+          ElevatedButton.icon(
+            onPressed: () async {
+              try {
+                // Transform items to new bill format
+                List<Map<String, dynamic>> billItems = [];
+                int srNo = 1;
+                for (var item in invoiceItems) {
+                  String itemName = item['itemName'] ?? '';
+                  String itemDesc = item['itemDescription'] ?? '';
+                  int thaan = (item['thaan'] as num?)?.toInt() ?? 1;
+                  double meter = (item['meter'] as num?)?.toDouble() ?? 0;
+                  billItems.add({
+                    'srNo': srNo++,
+                    'description': itemDesc.isNotEmpty
+                        ? '$itemName ($itemDesc)'
+                        : itemName,
+                    'rem': thaan,
+                    'nug': meter,
+                    'mtrs': thaan * meter,
+                    'rate': (item['rate'] as num?)?.toDouble() ?? 0,
+                    'amount': (item['total'] as num?)?.toDouble() ?? 0,
+                  });
+                }
+
+                await InvoicePrinter.getInstance.printSaleBill(
+                  vno: invoiceId,
+                  partyInv: invoiceId.replaceAll('INV-', ''),
+                  partyName: sale['customerName'] ?? 'Walk-in Customer',
+                  partyUid: customerId,
+                  partyCity: customerCity,
+                  date: sale['date'] is DateTime
+                      ? sale['date']
+                      : DateTime.parse(sale['date'].toString()),
+                  items: billItems,
+                  preBalance: previousBalance,
+                  billAmt: grandTotal,
+                  whatsappNumber: '',
+                  remark: remarkCtrl.text.trim(),
+                );
               } catch (e) {
                 if (mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
@@ -1587,54 +2717,11 @@ class _SellingState extends State<Selling> {
                 }
               }
             },
-            itemBuilder: (context) => [
-              const PopupMenuItem(
-                value: 'a4',
-                child: Row(
-                  children: [
-                    Icon(Icons.description, size: 18),
-                    SizedBox(width: 8),
-                    Text('A4 Paper'),
-                  ],
-                ),
-              ),
-              const PopupMenuItem(
-                value: 'thermal58',
-                child: Row(
-                  children: [
-                    Icon(Icons.receipt_long, size: 18),
-                    SizedBox(width: 8),
-                    Text('Thermal 58mm'),
-                  ],
-                ),
-              ),
-              const PopupMenuItem(
-                value: 'thermal80',
-                child: Row(
-                  children: [
-                    Icon(Icons.receipt, size: 18),
-                    SizedBox(width: 8),
-                    Text('Thermal 80mm'),
-                  ],
-                ),
-              ),
-            ],
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-              decoration: BoxDecoration(
-                color: Colors.deepOrange,
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: const Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.print, size: 18, color: Colors.white),
-                  SizedBox(width: 8),
-                  Text('Print', style: TextStyle(color: Colors.white)),
-                  SizedBox(width: 4),
-                  Icon(Icons.arrow_drop_down, size: 18, color: Colors.white),
-                ],
-              ),
+            icon: const Icon(Icons.print),
+            label: const Text('Print'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.deepOrange,
+              foregroundColor: Colors.white,
             ),
           ),
         ],
@@ -2131,7 +3218,7 @@ class _SellingState extends State<Selling> {
                             metersToAdd: totalMeters,
                           );
                         } else {
-                          // Add to damage
+                          // Add to damage (pvendorlist table)
                           success = await vendorListDB.addDamageEntry(
                             saleId: saleId,
                             invoiceId: invoiceId,
@@ -2144,6 +3231,41 @@ class _SellingState extends State<Selling> {
                             total: total,
                             reason: 'damage',
                           );
+
+                          // Also add to DamageDB for unified damage tracking
+                          if (success) {
+                            // Get grey vendor name from finished goods item
+                            String greyVendorName = 'Unknown Vendor';
+                            Map<String, dynamic>? finishedItem =
+                                await vendorListDB.getFinishedGoodsById(itemId);
+                            if (finishedItem != null) {
+                              String vendorUid =
+                                  finishedItem['vendorUid']?.toString() ?? '';
+                              if (vendorUid.isNotEmpty) {
+                                Map<String, dynamic>? vendor = await venderDB
+                                    .getVenderByUid(vendorUid);
+                                if (vendor != null) {
+                                  greyVendorName =
+                                      vendor['name']?.toString() ??
+                                      'Unknown Vendor';
+                                }
+                              }
+                            }
+
+                            await damageDB.addDamage(
+                              clothName: itemName,
+                              vendorName: greyVendorName,
+                              vendorUid:
+                                  finishedItem?['vendorUid']?.toString() ?? '',
+                              suid: invoiceId,
+                              description: itemDesc.isNotEmpty
+                                  ? '$itemDesc (${thaan}T x ${meter}m)'
+                                  : 'Sale Return: Invoice $invoiceId (${thaan}T x ${meter}m)',
+                              meter: totalMeters,
+                              value: total,
+                              date: DateTime.now().toIso8601String(),
+                            );
+                          }
                         }
 
                         // Delete from sales

@@ -10,7 +10,8 @@ class Cloth {
   static final C_clothname = 'name';
   static final C_clothstatus = 'status'; // active or blocked
 
-  // Static variable to track next UID
+  // Static variable to track next UID (assigned but read is implicit in counter logic)
+  // ignore: unused_field
   static int _nextUID = 1;
   static bool _uidInitialized = false;
 

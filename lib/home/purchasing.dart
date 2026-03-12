@@ -49,12 +49,14 @@ class _PurchasingState extends State<Purchasing> {
   }
 
   void loadVendors() async {
+    if (!mounted) return;
     setState(() => isLoading = true);
     allVendors = await venderDB.Showvender();
     List<Map<String, dynamic>> result =
         await venderPurchaseDB.Showvenderpurchase();
     addVendors = result.map((e) => Map<String, dynamic>.from(e)).toList();
     filteredVendors = List.from(addVendors);
+    if (!mounted) return;
     setState(() => isLoading = false);
   }
 
@@ -245,28 +247,34 @@ class _PurchasingState extends State<Purchasing> {
                               bool success = await venderPurchaseDB
                                   .deletevenderpurchase(vendorUid);
                               if (success) {
-                                setState(() {
-                                  addVendors.removeWhere(
-                                    (v) =>
-                                        v['uidpurchase'] ==
-                                        vendor['uidpurchase'],
-                                  );
-                                  filteredVendors.removeAt(index);
-                                });
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    content: Text(
-                                      'Vendor $vendorName and all related data removed',
+                                if (mounted) {
+                                  setState(() {
+                                    addVendors.removeWhere(
+                                      (v) =>
+                                          v['uidpurchase'] ==
+                                          vendor['uidpurchase'],
+                                    );
+                                    filteredVendors.removeAt(index);
+                                  });
+                                }
+                                if (mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        'Vendor $vendorName and all related data removed',
+                                      ),
+                                      backgroundColor: Colors.green,
                                     ),
-                                    backgroundColor: Colors.green,
-                                  ),
-                                );
+                                  );
+                                }
                               } else {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                    content: Text('Failed to remove vendor'),
-                                  ),
-                                );
+                                if (mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      content: Text('Failed to remove vendor'),
+                                    ),
+                                  );
+                                }
                               }
                             },
                           ),

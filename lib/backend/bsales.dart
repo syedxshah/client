@@ -204,4 +204,76 @@ class SalesDB {
       return false;
     }
   }
+
+  // Delete all sales by customer ID
+  Future<bool> deleteByCustomerId(String customerId) async {
+    try {
+      Database db = await getSalesDB();
+      await db.delete(
+        T_sales,
+        where: '$C_customerId = ?',
+        whereArgs: [customerId],
+      );
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  // Get all sales for a customer
+  Future<List<Map<String, dynamic>>> getSalesByCustomerId(
+    String customerId,
+  ) async {
+    try {
+      Database db = await getSalesDB();
+      return await db.query(
+        T_sales,
+        where: '$C_customerId = ?',
+        whereArgs: [customerId],
+        orderBy: '$C_date DESC',
+      );
+    } catch (e) {
+      return [];
+    }
+  }
+
+  // Get total sales by date range
+  Future<double> getTotalSalesByDateRange(
+    DateTime startDate,
+    DateTime endDate,
+  ) async {
+    try {
+      Database db = await getSalesDB();
+      String start = startDate.toIso8601String().substring(0, 10);
+      String end = endDate
+          .add(const Duration(days: 1))
+          .toIso8601String()
+          .substring(0, 10);
+      List<Map<String, dynamic>> result = await db.rawQuery(
+        "SELECT SUM($C_total) as total FROM $T_sales WHERE $C_date >= ? AND $C_date < ?",
+        [start, end],
+      );
+      return (result[0]['total'] as num?)?.toDouble() ?? 0;
+    } catch (e) {
+      return 0;
+    }
+  }
+
+  // Drop all tables - delete database file
+  Future<void> dropAllTables() async {
+    try {
+      Directory dirPath = await getApplicationDocumentsDirectory();
+      String path = join(dirPath.path, "sales.db");
+      File dbFile = File(path);
+      if (await dbFile.exists()) {
+        if (_salesDB != null) {
+          await _salesDB!.close();
+          _salesDB = null;
+        }
+        await dbFile.delete();
+      }
+    } catch (e) {
+      print('Error dropping sales tables: $e');
+    }
+  }
 }

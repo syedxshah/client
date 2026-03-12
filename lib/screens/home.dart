@@ -1,5 +1,9 @@
 import 'package:client/backend/name.dart';
+import 'package:client/backend/bsales.dart';
+import 'package:client/backend/bcash.dart';
+import 'package:client/backend/pvendorlist.dart';
 import 'package:client/screens/setting.dart';
+import 'package:client/main.dart' show routeObserver;
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
@@ -10,11 +14,24 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> {
+class _HomePageState extends State<HomePage> with RouteAware {
   NAME n = NAME();
   String name = '...';
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
+
+  // Database instances
+  final SalesDB salesDB = SalesDB.getInstance;
+  final CashDB cashDB = CashDB.getInstance;
+  final PurchasingVendorList purchaseDB = PurchasingVendorList.getInstance();
+
+  // Statistics
+  double totalSales = 0;
+  double totalPurchases = 0;
+  double totalProcessingCosts = 0;
+  double totalExpenses = 0;
+  double totalProfit = 0;
+  bool isLoadingStats = true;
 
   // Define all navigation items
   final List<Map<String, dynamic>> _allNavItems = [
@@ -54,6 +71,18 @@ class _HomePageState extends State<HomePage> {
       'color': Colors.blue,
       'route': '/khata',
     },
+    {
+      'icon': Icons.broken_image,
+      'label': 'Damage',
+      'color': Colors.red,
+      'route': '/damage',
+    },
+    {
+      'icon': Icons.swap_horiz,
+      'label': 'Transaction',
+      'color': Colors.teal,
+      'route': '/transaction',
+    },
   ];
 
   List<Map<String, dynamic>> get _filteredNavItems {
@@ -71,12 +100,28 @@ class _HomePageState extends State<HomePage> {
   void initState() {
     super.initState();
     _loadName();
+    _loadStats();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Subscribe to route observer
+    routeObserver.subscribe(this, ModalRoute.of(context)! as ModalRoute<void>);
   }
 
   @override
   void dispose() {
+    routeObserver.unsubscribe(this);
     _searchController.dispose();
     super.dispose();
+  }
+
+  @override
+  void didPopNext() {
+    // Called when returning to this screen from another screen
+    // Auto-refresh stats
+    _loadStats();
   }
 
   Future<void> _loadName() async {
@@ -86,24 +131,69 @@ class _HomePageState extends State<HomePage> {
     });
   }
 
-  DateTime startDate = DateTime.now().subtract(const Duration(days: 30));
+  Future<void> _loadStats() async {
+    setState(() => isLoadingStats = true);
+    try {
+      final sales = await salesDB.getTotalSalesByDateRange(startDate, endDate);
+      final purchases = await purchaseDB.getTotalPurchasesByDateRange(
+        startDate,
+        endDate,
+      );
+      final processingCosts = await purchaseDB
+          .getTotalProcessingCostsByDateRange(startDate, endDate);
+      final expenses = await cashDB.getTotalExpenseByDateRange(
+        startDate,
+        endDate,
+      );
+      final profit = sales - purchases - processingCosts - expenses;
+
+      if (mounted) {
+        setState(() {
+          totalSales = sales;
+          totalPurchases = purchases;
+          totalProcessingCosts = processingCosts;
+          totalExpenses = expenses;
+          totalProfit = profit;
+          isLoadingStats = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => isLoadingStats = false);
+      }
+    }
+  }
+
+  DateTime startDate = DateTime.now();
   DateTime endDate = DateTime.now();
 
   Future<void> _selectDate(BuildContext context, bool isStartDate) async {
+    final DateTime today = DateTime.now();
     final DateTime? picked = await showDatePicker(
       context: context,
       initialDate: isStartDate ? startDate : endDate,
-      firstDate: DateTime(2020),
-      lastDate: DateTime(2030),
+      // For start date: can't go after end date
+      // For end date: can't go before start date
+      firstDate: isStartDate ? DateTime(2020) : startDate,
+      // Future dates not allowed - max is today
+      // For start date: can't exceed end date or today
+      lastDate: isStartDate
+          ? (endDate.isBefore(today) ? endDate : today)
+          : today,
     );
     if (picked != null) {
       setState(() {
         if (isStartDate) {
           startDate = picked;
+          // If start date is now after end date, adjust end date
+          if (startDate.isAfter(endDate)) {
+            endDate = startDate;
+          }
         } else {
           endDate = picked;
         }
       });
+      _loadStats();
     }
   }
 
@@ -180,26 +270,30 @@ class _HomePageState extends State<HomePage> {
               children: [
                 _buildStatCard(
                   'Total Sale',
-                  '0.00',
+                  isLoadingStats ? '...' : totalSales.toStringAsFixed(2),
                   Colors.green,
                   Icons.trending_up,
                 ),
                 _buildStatCard(
                   'Purchase',
-                  '0.00',
+                  isLoadingStats ? '...' : totalPurchases.toStringAsFixed(2),
                   Colors.blue,
                   Icons.shopping_cart,
                 ),
                 _buildStatCard(
                   'Total Expense',
-                  '0.00',
+                  isLoadingStats
+                      ? '...'
+                      : (totalExpenses + totalProcessingCosts).toStringAsFixed(
+                          2,
+                        ),
                   Colors.orange,
                   Icons.money_off,
                 ),
                 _buildStatCard(
                   'Total Profit',
-                  '0.00',
-                  Colors.teal,
+                  isLoadingStats ? '...' : totalProfit.toStringAsFixed(2),
+                  totalProfit >= 0 ? Colors.teal : Colors.red,
                   Icons.account_balance,
                 ),
               ],

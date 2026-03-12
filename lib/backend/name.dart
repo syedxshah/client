@@ -22,7 +22,6 @@ class NAME {
       await file.create();
       return 0;
     }
-    return 0;
   }
 
   Future<String> read() async {
@@ -35,6 +34,5 @@ class NAME {
       await file.create();
       return 'N/A';
     }
-    return 'N/A';
   }
 }

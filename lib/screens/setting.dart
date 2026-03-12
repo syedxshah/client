@@ -6,9 +6,18 @@ import 'package:client/backend/backvender.dart';
 import 'package:client/backend/bcustomer.dart';
 import 'package:client/backend/bcloth.dart';
 import 'package:client/backend/bvenderpurchase.dart';
+import 'package:client/backend/bcash.dart';
+import 'package:client/backend/bcredit.dart';
+import 'package:client/backend/bsales.dart';
+import 'package:client/backend/bdamage.dart';
+import 'package:client/backend/bcustomer_balance.dart';
+import 'package:client/backend/bvendor_balance.dart';
 import 'package:client/routes/routes.dart';
+import 'package:excel/excel.dart' hide TextSpan;
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -24,7 +33,6 @@ class _SettingState extends State<Setting> {
   String devName = "Ansar Ali";
   int val = 0;
 
-  @override
   // 1. Name Change Dialog
   void _showNameDialog(BuildContext context) {
     NAME n = NAME();
@@ -228,11 +236,14 @@ class _SettingState extends State<Setting> {
         ),
         content: const Text(
           'This will permanently delete ALL data including:\n\n'
-          '• Vendors\n'
-          '• Customers\n'
-          '• Cloth records\n'
-          '• Purchases\n'
-          '• All database files\n\n'
+          '• Vendors & Vendor Balance\n'
+          '• Customers & Customer Balance\n'
+          '• Cloth & Purchases\n'
+          '• Sales & Credits\n'
+          '• Cash Transactions\n'
+          '• Damage Records\n'
+          '• Settings (Name & Password)\n\n'
+          'All database files (.db) and config files (.txt) will be deleted.\n\n'
           'This action cannot be undone!',
         ),
         actions: [
@@ -261,21 +272,37 @@ class _SettingState extends State<Setting> {
               );
 
               try {
-                // Delete all database tables
+                // Delete all database tables using dropAllTables methods
+                // This properly closes DB connections before deleting files
                 await PurchasingVendorList.getInstance().dropAllTables();
                 await Vender.getInstance.dropAllTables();
                 await Customer.getInstance.dropAllTables();
                 await Cloth.getInstance.dropAllTables();
                 await VenderPurchase.getInstance.dropAllTables();
+                await CashDB.getInstance.dropAllTables();
+                await CreditDB.getInstance.dropAllTables();
+                await SalesDB.getInstance.dropAllTables();
+                await DamageDB.getInstance.dropAllTables();
+                await CustomerBalanceDB.getInstance.dropAllTables();
+                await VendorBalanceDB.getInstance.dropAllTables();
 
-                // Delete all .db and .txt files in app directory
+                // Delete all remaining .db and .txt files in app directory
                 final dir = await getApplicationDocumentsDirectory();
                 final files = dir.listSync();
+
                 for (var f in files) {
                   try {
                     if (f is File) {
-                      String path = f.path.toLowerCase();
-                      if (path.endsWith('.db') || path.endsWith('.txt')) {
+                      String fileName = f.path
+                          .split(Platform.pathSeparator)
+                          .last
+                          .toLowerCase();
+                      // Delete any .db, .txt, and SQLite journal files
+                      if (fileName.endsWith('.db') ||
+                          fileName.endsWith('.txt') ||
+                          fileName.endsWith('.db-wal') ||
+                          fileName.endsWith('.db-shm') ||
+                          fileName.endsWith('.db-journal')) {
                         await f.delete();
                       }
                     }
@@ -323,6 +350,426 @@ class _SettingState extends State<Setting> {
     );
   }
 
+  // 5. Backup - Export all data to Excel files
+  Future<void> _showBackupDialog(BuildContext context) async {
+    // Show loading
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => const Center(child: CircularProgressIndicator()),
+    );
+
+    try {
+      // Pick folder
+      String? selectedDirectory = await FilePicker.platform.getDirectoryPath(
+        dialogTitle: 'Select Backup Folder',
+      );
+
+      if (selectedDirectory == null) {
+        Navigator.pop(context);
+        return;
+      }
+
+      // Create backup folder with timestamp
+      String timestamp = DateFormat('yyyy-MM-dd_HH-mm').format(DateTime.now());
+      String backupFolder = '$selectedDirectory/backup_$timestamp';
+      await Directory(backupFolder).create(recursive: true);
+
+      // Initialize databases
+      Vender venderDB = Vender.getInstance;
+      Customer customerDB = Customer.getInstance;
+      Cloth clothDB = Cloth.getInstance;
+      VenderPurchase venderPurchaseDB = VenderPurchase.getInstance;
+      CashDB cashDB = CashDB.getInstance;
+      CreditDB creditDB = CreditDB.getInstance;
+      SalesDB salesDB = SalesDB.getInstance;
+      DamageDB damageDB = DamageDB.getInstance;
+      CustomerBalanceDB customerBalanceDB = CustomerBalanceDB.getInstance;
+      VendorBalanceDB vendorBalanceDB = VendorBalanceDB.getInstance;
+
+      int filesExported = 0;
+
+      // Export Vendors
+      List<Map<String, dynamic>> vendors = await venderDB.Showvender();
+      if (vendors.isNotEmpty) {
+        await _exportToExcel(vendors, '$backupFolder/vendors.xlsx', 'Vendors');
+        filesExported++;
+      }
+
+      // Export Customers
+      List<Map<String, dynamic>> customers = await customerDB.Showcustomer();
+      if (customers.isNotEmpty) {
+        await _exportToExcel(
+          customers,
+          '$backupFolder/customers.xlsx',
+          'Customers',
+        );
+        filesExported++;
+      }
+
+      // Export Cloth
+      List<Map<String, dynamic>> cloths = await clothDB.Showcloth();
+      if (cloths.isNotEmpty) {
+        await _exportToExcel(cloths, '$backupFolder/cloth.xlsx', 'Cloth');
+        filesExported++;
+      }
+
+      // Export Vendor Purchases
+      List<Map<String, dynamic>> purchases =
+          await venderPurchaseDB.Showvenderpurchase();
+      if (purchases.isNotEmpty) {
+        await _exportToExcel(
+          purchases,
+          '$backupFolder/vendor_purchases.xlsx',
+          'VendorPurchases',
+        );
+        filesExported++;
+      }
+
+      // Export Cash Transactions
+      List<Map<String, dynamic>> cash = await cashDB.getAllCashTransactions();
+      if (cash.isNotEmpty) {
+        await _exportToExcel(cash, '$backupFolder/cash.xlsx', 'Cash');
+        filesExported++;
+      }
+
+      // Export Credit Entries
+      List<Map<String, dynamic>> credits = await creditDB.getAllCreditEntries();
+      if (credits.isNotEmpty) {
+        await _exportToExcel(credits, '$backupFolder/credits.xlsx', 'Credits');
+        filesExported++;
+      }
+
+      // Export Sales
+      List<Map<String, dynamic>> sales = await salesDB.getAllSales();
+      if (sales.isNotEmpty) {
+        await _exportToExcel(sales, '$backupFolder/sales.xlsx', 'Sales');
+        filesExported++;
+      }
+
+      // Export Damages
+      List<Map<String, dynamic>> damages = await damageDB.getAllDamages();
+      if (damages.isNotEmpty) {
+        await _exportToExcel(damages, '$backupFolder/damages.xlsx', 'Damages');
+        filesExported++;
+      }
+
+      // Export Customer Balances
+      List<Map<String, dynamic>> custBalances = await customerBalanceDB
+          .getAllCustomerBalances();
+      if (custBalances.isNotEmpty) {
+        await _exportToExcel(
+          custBalances,
+          '$backupFolder/customer_balances.xlsx',
+          'CustomerBalances',
+        );
+        filesExported++;
+      }
+
+      // Export Vendor Balances
+      List<Map<String, dynamic>> vendorBalances = await vendorBalanceDB
+          .getAllVendorBalances();
+      if (vendorBalances.isNotEmpty) {
+        await _exportToExcel(
+          vendorBalances,
+          '$backupFolder/vendor_balances.xlsx',
+          'VendorBalances',
+        );
+        filesExported++;
+      }
+
+      Navigator.pop(context);
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '✓ Backup complete! $filesExported files exported to:\n$backupFolder',
+          ),
+          backgroundColor: Colors.green,
+          duration: const Duration(seconds: 5),
+        ),
+      );
+    } catch (e) {
+      Navigator.pop(context);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Backup failed: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
+
+  Future<void> _exportToExcel(
+    List<Map<String, dynamic>> data,
+    String filePath,
+    String sheetName,
+  ) async {
+    var excel = Excel.createExcel();
+    excel.rename('Sheet1', sheetName);
+    Sheet sheet = excel[sheetName];
+
+    if (data.isEmpty) return;
+
+    // Add headers
+    List<String> headers = data.first.keys.toList();
+    for (int i = 0; i < headers.length; i++) {
+      sheet
+          .cell(CellIndex.indexByColumnRow(columnIndex: i, rowIndex: 0))
+          .value = TextCellValue(
+        headers[i],
+      );
+    }
+
+    // Add data rows
+    for (int row = 0; row < data.length; row++) {
+      Map<String, dynamic> rowData = data[row];
+      for (int col = 0; col < headers.length; col++) {
+        var value = rowData[headers[col]];
+        CellValue? cellValue;
+        if (value == null) {
+          cellValue = TextCellValue('');
+        } else if (value is int) {
+          cellValue = IntCellValue(value);
+        } else if (value is double) {
+          cellValue = DoubleCellValue(value);
+        } else {
+          cellValue = TextCellValue(value.toString());
+        }
+        sheet
+                .cell(
+                  CellIndex.indexByColumnRow(
+                    columnIndex: col,
+                    rowIndex: row + 1,
+                  ),
+                )
+                .value =
+            cellValue;
+      }
+    }
+
+    // Save file
+    var bytes = excel.save();
+    if (bytes != null) {
+      File(filePath).writeAsBytesSync(bytes);
+    }
+  }
+
+  // 6. Restore - Import data from Excel files
+  Future<void> _showRestoreDialog(BuildContext context) async {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)),
+        title: Row(
+          children: const [
+            Icon(Icons.warning_amber_rounded, color: Colors.orange),
+            SizedBox(width: 10),
+            Text('Restore Data'),
+          ],
+        ),
+        content: const Text(
+          'This will import data from Excel backup files.\n\n'
+          'Note: Existing data will be MERGED with backup data.\n'
+          'Duplicate entries may be created.\n\n'
+          'Select the backup folder containing Excel files.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.purple),
+            onPressed: () async {
+              Navigator.pop(context);
+              await _performRestore(context);
+            },
+            child: const Text(
+              'Select Folder',
+              style: TextStyle(color: Colors.white),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _performRestore(BuildContext context) async {
+    // Show loading
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => const Center(child: CircularProgressIndicator()),
+    );
+
+    try {
+      // Pick folder
+      String? selectedDirectory = await FilePicker.platform.getDirectoryPath(
+        dialogTitle: 'Select Backup Folder',
+      );
+
+      if (selectedDirectory == null) {
+        Navigator.pop(context);
+        return;
+      }
+
+      // Initialize databases
+      Vender venderDB = Vender.getInstance;
+      Customer customerDB = Customer.getInstance;
+      Cloth clothDB = Cloth.getInstance;
+      CashDB cashDB = CashDB.getInstance;
+      CreditDB creditDB = CreditDB.getInstance;
+
+      int filesImported = 0;
+      int recordsImported = 0;
+
+      // Check for each Excel file and import
+      Directory dir = Directory(selectedDirectory);
+      List<FileSystemEntity> files = dir.listSync();
+
+      for (var file in files) {
+        if (file is File && file.path.endsWith('.xlsx')) {
+          String fileName = file.path
+              .split(Platform.pathSeparator)
+              .last
+              .toLowerCase();
+          List<Map<String, dynamic>> data = await _importFromExcel(file.path);
+
+          if (data.isEmpty) continue;
+
+          if (fileName == 'vendors.xlsx') {
+            for (var row in data) {
+              String uid =
+                  row['uid']?.toString() ??
+                  DateTime.now().millisecondsSinceEpoch.toString();
+              await venderDB.addvender(
+                uid,
+                row['name']?.toString() ?? '',
+                row['phone']?.toString() ?? '',
+                row['address']?.toString() ?? '',
+                row['email']?.toString() ?? '',
+              );
+              recordsImported++;
+            }
+            filesImported++;
+          } else if (fileName == 'customers.xlsx') {
+            for (var row in data) {
+              await customerDB.addcustomer(
+                row['name']?.toString() ?? '',
+                row['phone']?.toString() ?? '',
+                row['address']?.toString() ?? '',
+                row['city']?.toString() ?? '',
+              );
+              recordsImported++;
+            }
+            filesImported++;
+          } else if (fileName == 'cloth.xlsx') {
+            for (var row in data) {
+              await clothDB.addcloth(row['name']?.toString() ?? '');
+              recordsImported++;
+            }
+            filesImported++;
+          } else if (fileName == 'cash.xlsx') {
+            for (var row in data) {
+              await cashDB.addCashTransaction(
+                type: row['type']?.toString() ?? 'income',
+                source: row['source']?.toString() ?? '',
+                referenceId: row['referenceId']?.toString() ?? '',
+                customerName: row['customerName']?.toString() ?? '',
+                amount: double.tryParse(row['amount']?.toString() ?? '0') ?? 0,
+                description: row['description']?.toString() ?? '',
+                category: row['category']?.toString() ?? 'General',
+              );
+              recordsImported++;
+            }
+            filesImported++;
+          } else if (fileName == 'credits.xlsx') {
+            for (var row in data) {
+              await creditDB.addCreditEntry(
+                type: row['type']?.toString() ?? 'receivable',
+                source: row['source']?.toString() ?? '',
+                referenceId: row['referenceId']?.toString() ?? '',
+                customerId: row['customerId']?.toString() ?? '',
+                customerName: row['customerName']?.toString() ?? '',
+                phone: row['phone']?.toString() ?? '',
+                totalAmount:
+                    double.tryParse(row['totalAmount']?.toString() ?? '0') ?? 0,
+                description: row['description']?.toString() ?? '',
+              );
+              recordsImported++;
+            }
+            filesImported++;
+          }
+          // Add more file handlers as needed
+        }
+      }
+
+      Navigator.pop(context);
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '✓ Restore complete! $filesImported files, $recordsImported records imported',
+          ),
+          backgroundColor: Colors.green,
+          duration: const Duration(seconds: 5),
+        ),
+      );
+    } catch (e) {
+      Navigator.pop(context);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Restore failed: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> _importFromExcel(String filePath) async {
+    List<Map<String, dynamic>> result = [];
+
+    try {
+      var bytes = File(filePath).readAsBytesSync();
+      var excel = Excel.decodeBytes(bytes);
+
+      for (var table in excel.tables.keys) {
+        var sheet = excel.tables[table];
+        if (sheet == null || sheet.rows.isEmpty) continue;
+
+        // First row is headers
+        List<String> headers = [];
+        for (var cell in sheet.rows.first) {
+          headers.add(cell?.value?.toString() ?? '');
+        }
+
+        // Rest are data rows
+        for (int i = 1; i < sheet.rows.length; i++) {
+          Map<String, dynamic> rowData = {};
+          for (int j = 0; j < headers.length && j < sheet.rows[i].length; j++) {
+            var cellValue = sheet.rows[i][j]?.value;
+            if (cellValue is IntCellValue) {
+              rowData[headers[j]] = cellValue.value;
+            } else if (cellValue is DoubleCellValue) {
+              rowData[headers[j]] = cellValue.value;
+            } else if (cellValue is TextCellValue) {
+              rowData[headers[j]] = cellValue.value;
+            } else {
+              rowData[headers[j]] = cellValue?.toString() ?? '';
+            }
+          }
+          result.add(rowData);
+        }
+        break; // Only process first sheet
+      }
+    } catch (e) {
+      print('Error importing Excel: $e');
+    }
+
+    return result;
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -358,15 +805,15 @@ class _SettingState extends State<Setting> {
                 Icons.cloud_upload_outlined,
                 Colors.green,
                 'Backup',
-                'Sync to cloud',
-                () {},
+                'Export data to Excel',
+                () => _showBackupDialog(context),
               ),
               _buildTile(
                 Icons.settings_backup_restore,
                 Colors.purple,
                 'Restore',
-                'Recover data',
-                () {},
+                'Import from Excel',
+                () => _showRestoreDialog(context),
               ),
               _buildTile(
                 Icons.delete_forever,

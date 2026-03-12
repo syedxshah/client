@@ -11,6 +11,7 @@ class CreditDB {
       'type'; // 'receivable' (customer owes us) or 'payable' (we owe vendor)
   static final C_source = 'source'; // 'sale' or 'purchase'
   static final C_referenceId = 'referenceId'; // invoice ID
+  static final C_customerId = 'customerId'; // customer/vendor UID
   static final C_customerName = 'customerName';
   static final C_phone = 'phone';
   static final C_totalAmount = 'totalAmount';
@@ -50,6 +51,7 @@ class CreditDB {
           "$C_type TEXT, "
           "$C_source TEXT, "
           "$C_referenceId TEXT, "
+          "$C_customerId TEXT, "
           "$C_customerName TEXT, "
           "$C_phone TEXT, "
           "$C_totalAmount REAL, "
@@ -69,6 +71,7 @@ class CreditDB {
     required String type,
     required String source,
     required String referenceId,
+    String customerId = '',
     required String customerName,
     String phone = '',
     required double totalAmount,
@@ -77,6 +80,10 @@ class CreditDB {
   }) async {
     try {
       Database db = await getCreditDB();
+
+      // Ensure customerId column exists
+      await _ensureCustomerIdColumn(db);
+
       String creditId = 'CR-${DateTime.now().millisecondsSinceEpoch}';
       DateTime due = dueDate ?? DateTime.now().add(const Duration(days: 30));
 
@@ -85,6 +92,7 @@ class CreditDB {
         C_type: type,
         C_source: source,
         C_referenceId: referenceId,
+        C_customerId: customerId,
         C_customerName: customerName,
         C_phone: phone,
         C_totalAmount: totalAmount,
@@ -98,6 +106,23 @@ class CreditDB {
     } catch (e) {
       print('Error adding credit entry: $e');
       return false;
+    }
+  }
+
+  // Ensure customerId column exists in existing tables
+  Future<void> _ensureCustomerIdColumn(Database db) async {
+    try {
+      List<Map<String, dynamic>> columns = await db.rawQuery(
+        "PRAGMA table_info($T_credit)",
+      );
+      bool hasCustomerId = columns.any((col) => col['name'] == C_customerId);
+      if (!hasCustomerId) {
+        await db.execute(
+          "ALTER TABLE $T_credit ADD COLUMN $C_customerId TEXT DEFAULT ''",
+        );
+      }
+    } catch (e) {
+      // Column might already exist
     }
   }
 
@@ -200,6 +225,68 @@ class CreditDB {
     }
   }
 
+  // Get pending credits for a customer (receivable type)
+  Future<List<Map<String, dynamic>>> getPendingCreditsByCustomer(
+    String customerId,
+    String customerName,
+  ) async {
+    try {
+      Database db = await getCreditDB();
+      List<Map<String, dynamic>> result = await db.query(
+        T_credit,
+        where:
+            "($C_customerId = ? OR $C_customerName = ?) AND $C_type = 'receivable' AND $C_status = 'pending'",
+        whereArgs: [customerId, customerName],
+        orderBy: '$C_date ASC', // Oldest first
+      );
+      return result.map((e) => Map<String, dynamic>.from(e)).toList();
+    } catch (e) {
+      print('Error getting pending credits: $e');
+      return [];
+    }
+  }
+
+  // Auto-deduct amount from pending credits for a customer
+  // Returns the amount actually deducted
+  Future<double> autoDeductFromPendingCredits({
+    required String customerId,
+    required String customerName,
+    required double amount,
+  }) async {
+    try {
+      if (amount <= 0) return 0;
+
+      List<Map<String, dynamic>> pendingCredits =
+          await getPendingCreditsByCustomer(customerId, customerName);
+
+      double remainingAmount = amount;
+      double totalDeducted = 0;
+
+      for (var credit in pendingCredits) {
+        if (remainingAmount <= 0) break;
+
+        double creditTotal = (credit[C_totalAmount] as num).toDouble();
+        double creditPaid = (credit[C_paidAmount] as num).toDouble();
+        double creditRemaining = creditTotal - creditPaid;
+
+        if (creditRemaining > 0) {
+          double deductAmount = remainingAmount >= creditRemaining
+              ? creditRemaining
+              : remainingAmount;
+
+          await recordPayment(credit[C_creditId], deductAmount);
+          remainingAmount -= deductAmount;
+          totalDeducted += deductAmount;
+        }
+      }
+
+      return totalDeducted;
+    } catch (e) {
+      print('Error auto-deducting credits: $e');
+      return 0;
+    }
+  }
+
   // Delete credit entry
   Future<bool> deleteCreditEntry(String creditId) async {
     try {
@@ -224,6 +311,73 @@ class CreditDB {
     } catch (e) {
       print('Error clearing credit entries: $e');
       return false;
+    }
+  }
+
+  // Get credit entry by invoice ID (referenceId)
+  Future<Map<String, dynamic>?> getCreditByInvoice(String invoiceId) async {
+    try {
+      Database db = await getCreditDB();
+      List<Map<String, dynamic>> result = await db.query(
+        T_credit,
+        where: '$C_referenceId = ?',
+        whereArgs: [invoiceId],
+      );
+      if (result.isNotEmpty) {
+        return Map<String, dynamic>.from(result.first);
+      }
+      return null;
+    } catch (e) {
+      print('Error getting credit by invoice: $e');
+      return null;
+    }
+  }
+
+  // Delete all credit entries by customer name
+  Future<bool> deleteByCustomerName(String customerName) async {
+    try {
+      Database db = await getCreditDB();
+      await db.delete(
+        T_credit,
+        where: '$C_customerName = ?',
+        whereArgs: [customerName],
+      );
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  // Delete credit entry by reference ID
+  Future<bool> deleteByReferenceId(String referenceId) async {
+    try {
+      Database db = await getCreditDB();
+      await db.delete(
+        T_credit,
+        where: '$C_referenceId = ?',
+        whereArgs: [referenceId],
+      );
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  // Drop all tables - delete database file
+  Future<void> dropAllTables() async {
+    try {
+      Directory dirPath = await getApplicationDocumentsDirectory();
+      String path = join(dirPath.path, "credit.db");
+      File dbFile = File(path);
+      if (await dbFile.exists()) {
+        if (_creditDB != null) {
+          await _creditDB!.close();
+          _creditDB = null;
+        }
+        await dbFile.delete();
+      }
+    } catch (e) {
+      print('Error dropping credit tables: $e');
     }
   }
 }

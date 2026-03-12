@@ -10,4 +10,6 @@ class Routes {
   static const String cloth = '/cloth';
   static const String pvendor = '/pvendor';
   static const String pvendorgrey = '/pvendorgrey';
+  static const String damage = '/damage';
+  static const String transaction = '/transaction';
 }

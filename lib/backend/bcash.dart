@@ -38,6 +38,13 @@ class CashDB {
     return await openDatabase(
       path,
       version: 1,
+      singleInstance: true,
+      onConfigure: (db) async {
+        // Enable WAL mode for better concurrent access
+        await db.execute('PRAGMA journal_mode=WAL');
+        // Set busy timeout to 30 seconds to avoid "database is locked" errors
+        await db.execute('PRAGMA busy_timeout=30000');
+      },
       onCreate: (db, version) async {
         await db.execute(
           "CREATE TABLE $T_cash ("
@@ -118,11 +125,13 @@ class CashDB {
   }
 
   // Get total expense
+  // Excludes purchase-related expenses (source='purchase' or source='vendor_payment')
+  // since purchases are tracked separately in purchasingvendorlist
   Future<double> getTotalExpense() async {
     try {
       Database db = await getCashDB();
       List<Map<String, dynamic>> result = await db.rawQuery(
-        "SELECT SUM($C_amount) as total FROM $T_cash WHERE $C_type = 'expense'",
+        "SELECT SUM($C_amount) as total FROM $T_cash WHERE $C_type = 'expense' AND $C_source != 'purchase' AND $C_source != 'vendor_payment'",
       );
       return (result[0]['total'] as num?)?.toDouble() ?? 0;
     } catch (e) {
@@ -154,6 +163,118 @@ class CashDB {
     } catch (e) {
       print('Error clearing cash transactions: $e');
       return false;
+    }
+  }
+
+  // Delete cash transactions by reference ID
+  Future<bool> deleteByReferenceId(String referenceId) async {
+    try {
+      Database db = await getCashDB();
+      await db.delete(
+        T_cash,
+        where: '$C_referenceId = ?',
+        whereArgs: [referenceId],
+      );
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  // Delete all cash transactions by customer name
+  Future<bool> deleteByCustomerName(String customerName) async {
+    try {
+      Database db = await getCashDB();
+      await db.delete(
+        T_cash,
+        where: '$C_customerName = ?',
+        whereArgs: [customerName],
+      );
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  // Get expense amount by reference ID (for auto-deduct)
+  Future<double> getExpenseAmountByReference(String referenceId) async {
+    try {
+      Database db = await getCashDB();
+      List<Map<String, dynamic>> result = await db.query(
+        T_cash,
+        where: "$C_referenceId = ? AND $C_type = 'expense'",
+        whereArgs: [referenceId],
+      );
+      if (result.isNotEmpty) {
+        return (result.first[C_amount] as num?)?.toDouble() ?? 0;
+      }
+      return 0;
+    } catch (e) {
+      return 0;
+    }
+  }
+
+  // Get total income by date range
+  Future<double> getTotalIncomeByDateRange(
+    DateTime startDate,
+    DateTime endDate,
+  ) async {
+    try {
+      Database db = await getCashDB();
+      String start = startDate.toIso8601String().substring(0, 10);
+      String end = endDate
+          .add(const Duration(days: 1))
+          .toIso8601String()
+          .substring(0, 10);
+      List<Map<String, dynamic>> result = await db.rawQuery(
+        "SELECT SUM($C_amount) as total FROM $T_cash WHERE $C_type = 'income' AND $C_date >= ? AND $C_date < ?",
+        [start, end],
+      );
+      return (result[0]['total'] as num?)?.toDouble() ?? 0;
+    } catch (e) {
+      return 0;
+    }
+  }
+
+  // Get total expense by date range
+  // Excludes purchase-related expenses (source='purchase' or source='vendor_payment')
+  // since purchases are tracked separately in purchasingvendorlist
+  Future<double> getTotalExpenseByDateRange(
+    DateTime startDate,
+    DateTime endDate,
+  ) async {
+    try {
+      Database db = await getCashDB();
+      String start = startDate.toIso8601String().substring(0, 10);
+      String end = endDate
+          .add(const Duration(days: 1))
+          .toIso8601String()
+          .substring(0, 10);
+      List<Map<String, dynamic>> result = await db.rawQuery(
+        "SELECT SUM($C_amount) as total FROM $T_cash WHERE $C_type = 'expense' AND $C_source != 'purchase' AND $C_source != 'vendor_payment' AND $C_date >= ? AND $C_date < ?",
+        [start, end],
+      );
+      return (result[0]['total'] as num?)?.toDouble() ?? 0;
+    } catch (e) {
+      return 0;
+    }
+  }
+
+  // Drop all tables - delete database file
+  Future<void> dropAllTables() async {
+    try {
+      Directory dirPath = await getApplicationDocumentsDirectory();
+      String path = join(dirPath.path, "cash.db");
+      File dbFile = File(path);
+      if (await dbFile.exists()) {
+        if (_cashDB != null) {
+          await _cashDB!.close();
+          _cashDB = null;
+        }
+        await dbFile.delete();
+      }
+    } catch (e) {
+      print('Error dropping cash tables: $e');
     }
   }
 }

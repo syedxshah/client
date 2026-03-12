@@ -84,9 +84,11 @@ class _PvendorState extends State<Pvendor> {
   void _showAddStockDialog() async {
     final priceCtrl = TextEditingController();
     final meterCtrl = TextEditingController();
+    final biltiCtrl = TextEditingController(text: '0'); // Bilti/transport cost
     final conditionCtrl = TextEditingController(text: 'Grey');
     String? selectedType;
     double totalPrice = 0;
+    double clothTotal = 0;
 
     // Get auto-generated SUID
     String suid = await purchasingVendorList.getNextSUID(widget.uid);
@@ -104,8 +106,10 @@ class _PvendorState extends State<Pvendor> {
           void calculateTotal() {
             double price = double.tryParse(priceCtrl.text) ?? 0;
             double meter = double.tryParse(meterCtrl.text) ?? 0;
+            double bilti = double.tryParse(biltiCtrl.text) ?? 0;
             setDialogState(() {
-              totalPrice = price * meter;
+              clothTotal = price * meter;
+              totalPrice = clothTotal + bilti;
             });
           }
 
@@ -335,8 +339,42 @@ class _PvendorState extends State<Pvendor> {
                     ),
                     onChanged: (_) => calculateTotal(),
                   ),
+                  const SizedBox(height: 12),
+                  // Bilti/Transport cost input
+                  TextField(
+                    controller: biltiCtrl,
+                    keyboardType: TextInputType.number,
+                    decoration: InputDecoration(
+                      labelText: 'Bilti Khata (Transport Cost)',
+                      prefixIcon: const Icon(Icons.local_shipping),
+                      border: const OutlineInputBorder(),
+                      hintText: 'Transport/delivery charges',
+                      filled: true,
+                      fillColor: Colors.orange.shade50,
+                    ),
+                    onChanged: (_) => calculateTotal(),
+                  ),
                   const SizedBox(height: 16),
-                  // Total Price display
+                  // Cloth Total display
+                  Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: Colors.grey.shade100,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text('Cloth Total:'),
+                        Text(
+                          '₹${clothTotal.toStringAsFixed(2)}',
+                          style: const TextStyle(fontWeight: FontWeight.w500),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  // Total Price display (with bilti)
                   Container(
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
@@ -348,7 +386,7 @@ class _PvendorState extends State<Pvendor> {
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         const Text(
-                          'Total Price:',
+                          'Grand Total:',
                           style: TextStyle(
                             fontSize: 16,
                             fontWeight: FontWeight.bold,
@@ -391,6 +429,7 @@ class _PvendorState extends State<Pvendor> {
                       condition: conditionCtrl.text,
                       price: priceCtrl.text,
                       meter: meterCtrl.text,
+                      bilti: biltiCtrl.text,
                       totalAmount: totalPrice,
                       datetime: currentDateTime,
                     );
@@ -425,6 +464,7 @@ class _PvendorState extends State<Pvendor> {
     required String condition,
     required String price,
     required String meter,
+    required String bilti,
     required double totalAmount,
     required String datetime,
   }) {
@@ -659,6 +699,7 @@ class _PvendorState extends State<Pvendor> {
                         type: clothType,
                         condition: condition,
                         datetime: datetime,
+                        bilti: bilti,
                       );
 
                   if (!result['success']) {
@@ -694,6 +735,7 @@ class _PvendorState extends State<Pvendor> {
                       type: 'payable',
                       source: 'purchase',
                       referenceId: stockId,
+                      customerId: vendorUid,
                       customerName: vendorName,
                       phone: '',
                       totalAmount: creditAmount,
@@ -970,6 +1012,10 @@ class _PvendorState extends State<Pvendor> {
                                     widget.uid,
                                     stockSuid,
                                   );
+
+                              // Delete related credit and cash entries (referenceId = stockId)
+                              await creditDB.deleteByReferenceId(stockSuid);
+                              await cashDB.deleteByReferenceId(stockSuid);
 
                               // Delete grey stock and all related entries
                               bool success = await purchasingVendorList
